@@ -1,5 +1,6 @@
 package io.minaret.benchmark;
 
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Locale;
 
@@ -16,10 +17,18 @@ record Options(
         int perClientInFlight,
         int subscribers,
         int publishes,
+        int publishRate,
+        /** Dispatch: total requests per second, open-loop (see Pacer.openLoop); 0 for closed-loop. */
+        int dispatchRate,
         int payloadBytes,
         int connectConcurrency,
         int httpClients,
-        Duration replyTimeout
+        boolean tls,
+        int port,
+        long brokerPid,
+        Duration replyTimeout,
+        /** Dispatch only: where to write the per-request timeline (see Trace), or null for none. */
+        Path trace
 ) {
 
     /**
@@ -38,8 +47,12 @@ record Options(
     static Options parse(String[] args) {
         Mode mode = Mode.DISPATCH;
         int clients = 1000, providers = 1000, messagesPerClient = 1000, perClientInFlight = 10;
-        int subscribers = 500, publishes = 2000, payloadBytes = 1024, connectConcurrency = 50;
+        int subscribers = 500, publishes = 2000, publishRate = 0, dispatchRate = 0, payloadBytes = 1024, connectConcurrency = 50;
         int httpClients = Runtime.getRuntime().availableProcessors();
+        boolean tls = true;
+        int port = 0;
+        long brokerPid = 0;
+        Path trace = null;
         int replyTimeoutSeconds = 30;
 
         for (String arg : args) {
@@ -49,6 +62,12 @@ record Options(
             String value = arg.substring(eq + 1);
             switch (arg.substring(2, eq)) {
                 case "mode" -> mode = Mode.valueOf(value.toUpperCase(Locale.ROOT));
+                case "publishRate" -> publishRate = Integer.parseInt(value);
+                case "dispatchRate" -> dispatchRate = Integer.parseInt(value);
+                case "tls" -> tls = Boolean.parseBoolean(value);
+                case "port" -> port = Integer.parseInt(value);
+                case "brokerPid" -> brokerPid = Long.parseLong(value);
+                case "trace" -> trace = Path.of(value);
                 case "clients" -> clients = Integer.parseInt(value);
                 case "providers" -> providers = Integer.parseInt(value);
                 case "messagesPerClient" -> messagesPerClient = Integer.parseInt(value);
@@ -65,7 +84,7 @@ record Options(
         }
 
         return new Options(mode, clients, providers, messagesPerClient, perClientInFlight, subscribers, publishes,
-                payloadBytes, connectConcurrency, httpClients, Duration.ofSeconds(replyTimeoutSeconds));
+                publishRate, dispatchRate, payloadBytes, connectConcurrency, httpClients, tls, port, brokerPid, Duration.ofSeconds(replyTimeoutSeconds), trace);
     }
 
 }

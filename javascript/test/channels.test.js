@@ -167,3 +167,65 @@ test("A provider's notify carries the recipient in replyTo, which a notification
     assert.equal(sent.header.replyTo, recipient);
     assert.equal(sent.header.to.id, provider.destinationFor("echo").id);
 });
+
+test("Concurrent requests of one ack type each resolve with their own ack, whatever the arrival order", async () => {
+    const { connection, router } = await connected();
+    const provider = await ChannelProvider.create(router, silentLogger, "LAYER_1");
+
+    const first = provider.request("test.request", {}, "test.requested");
+    const second = provider.request("test.request", {}, "test.requested");
+    await settle();
+
+    const [a, b] = connection.sent.filter(f => f.header.type === "test.request").map(f => f.header.replyTo);
+    await connection.raise(header("test.requested", Destination.empty, { from: null, replyTo: b }), { ok: true, error: "second" });
+    await connection.raise(header("test.requested", Destination.empty, { from: null, replyTo: a }), { ok: true, error: "first" });
+
+    assert.equal((await first).error, "first");
+    assert.equal((await second).error, "second");
+});
+
+test("An ack of the wrong type is not consumed, and a correlated frame still reaches other subscribers", async () => {
+    const { connection, router } = await connected();
+    const provider = await ChannelProvider.create(router, silentLogger, "LAYER_1");
+    const seen = [];
+    router.handleMessage.add(message => seen.push(message.header.type));
+
+    let settled = false;
+    const pending = provider.request("test.request", {}, "test.requested").finally(() => settled = true);
+    await settle();
+    const { replyTo } = connection.sent.findLast(f => f.header.type === "test.request").header;
+
+    await connection.raise(header("test.other", Destination.empty, { from: null, replyTo }), { ok: true, error: "wrong" });
+    await settle();
+    assert.equal(settled, false);
+
+    await connection.raise(header("test.requested", Destination.empty, { from: null, replyTo }), { ok: true, error: "right" });
+
+    assert.equal((await pending).error, "right");
+    assert.deepEqual(seen, ["test.other", "test.requested"]);
+});
+
+test("An aborted call rejects with the abort reason, and a reply landing after it is harmless", async () => {
+    const { connection, router, topicId } = await connected();
+    const client = await ChannelClient.create(router, silentLogger, "LAYER_1");
+    await client.subscribe("echo", () => {});
+
+    const abort = new AbortController();
+    const calling = client.call("echo", "ping", { signal: abort.signal });
+    await settle();
+    const { replyTo } = connection.sent.findLast(f => f.header.type === Verbs.Dispatch).header;
+
+    abort.abort(new Error("gave up"));
+    await assert.rejects(calling, /gave up/);
+
+    await connection.raise(header(Verbs.Dispatch, Destination.fromId(topicId), { from: newGuid(), replyTo }), "pong");
+    await settle();
+});
+
+test("An open-loop burst of publishes resolves every ack", async () => {
+    const { router } = await connected();
+    const provider = await ChannelProvider.create(router, silentLogger, "LAYER_1");
+    await provider.subscribe("ticks", () => {});
+
+    await Promise.all(Array.from({ length: 5000 }, (_, i) => provider.publish("ticks", i)));
+});

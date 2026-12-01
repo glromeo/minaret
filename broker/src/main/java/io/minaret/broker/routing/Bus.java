@@ -2,10 +2,12 @@ package io.minaret.broker.routing;
 
 import io.minaret.broker.contract.Contract.BrokerAck;
 import io.minaret.broker.wire.Json;
+import io.micronaut.context.annotation.Value;
 import io.netty.channel.group.ChannelGroup;
 import io.netty.channel.group.DefaultChannelGroup;
 import io.netty.util.concurrent.GlobalEventExecutor;
 import jakarta.annotation.PreDestroy;
+import jakarta.inject.Inject;
 import jakarta.inject.Singleton;
 
 /**
@@ -34,7 +36,17 @@ public final class Bus {
      */
     final Json.Encoded okAck;
 
+    /** Each connection's SendRing bound, messagebus.send-queue-capacity (see SendRing on sizing it). */
+    final int sendQueueCapacity;
+
     public Bus(ConnectionRegistry connections, ChannelRegistry channels, EventRegistry events, IdentityRegistry identities, Json json, BrokerMetrics metrics) {
+        this(connections, channels, events, identities, json, metrics, SendRing.DEFAULT_CAPACITY);
+    }
+
+    @Inject
+    public Bus(ConnectionRegistry connections, ChannelRegistry channels, EventRegistry events, IdentityRegistry identities, Json json, BrokerMetrics metrics,
+               @Value("${messagebus.send-queue-capacity:" + SendRing.DEFAULT_CAPACITY + "}") int sendQueueCapacity) {
+        if (sendQueueCapacity <= 0) throw new IllegalArgumentException("messagebus.send-queue-capacity must be positive: " + sendQueueCapacity);
         this.connections = connections;
         this.channels = channels;
         this.events = events;
@@ -42,6 +54,7 @@ public final class Bus {
         this.json = json;
         this.metrics = metrics;
         this.okAck = json.encode(BrokerAck.OK);
+        this.sendQueueCapacity = sendQueueCapacity;
     }
 
     public Session newSession() {

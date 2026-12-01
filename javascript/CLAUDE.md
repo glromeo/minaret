@@ -34,6 +34,11 @@ These are the things a reader might assume are free to differ, and they are not:
   implementations that disagree on output size would otherwise frame the same message differently.
 - **Handler-arming order.** `subscribe` arms before sending, `unsubscribe` removes after the ack, `on`
   arms before the request. Each ordering exists for a race documented in `runtime/CLAUDE.md`.
+- **Correlation tables.** `ChannelBase`'s `#pendingAcks` and `#pendingCalls` are resolved in
+  `#onMessage` by `replyTo`, under Java's rules (type match, origin check for call replies, a matched
+  frame still continues to the topic handlers and other subscribers). A listener per request was
+  quadratic here too, and worse per frame, since `Emitter.emit` copies its handler array. Abort
+  unwinds through each helper's `finally`, which removes the entry.
 - **Reconnect shape.** `router.reconnect(minDelayMs, maxDelayMs, maxRetries)` arms a policy and a single
   `connect` runs under it, as in Java. `MessageBus.connect`'s `persistent` option calls
   `router.reconnect()` before `router.connect(...)`. Event subscriptions are re-issued on reconnect, and

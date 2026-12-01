@@ -23,20 +23,25 @@ import java.util.concurrent.atomic.AtomicInteger;
 final class DispatchClient {
 
     private final Router router;
+    private final int index;
     private final List<UUID> providers;
     private final String filler;
     private final Options options;
     private final Latencies latencies;
     private final AtomicInteger timeouts;
+    private final Trace trace;
     private final ConcurrentHashMap<UUID, CompletableFuture<Long>> pending = new ConcurrentHashMap<>();
 
-    DispatchClient(Router router, List<UUID> providers, String filler, Options options, Latencies latencies, AtomicInteger timeouts) {
+    DispatchClient(Router router, int index, List<UUID> providers, String filler, Options options, Latencies latencies,
+                   AtomicInteger timeouts, Trace trace) {
         this.router = router;
+        this.index = index;
         this.providers = providers;
         this.filler = filler;
         this.options = options;
         this.latencies = latencies;
         this.timeouts = timeouts;
+        this.trace = trace;
 
         router.handleMessage().add(message -> {
             if (!DispatchProvider.REPLY.equals(message.header().type())) return;
@@ -51,8 +56,9 @@ final class DispatchClient {
         return Pipeline.run(options.messagesPerClient(), options.perClientInFlight(), ignored -> sendOne());
     }
 
-    private CompletableFuture<?> sendOne() {
-        UUID provider = providers.get(ThreadLocalRandom.current().nextInt(providers.size()));
+    CompletableFuture<?> sendOne() {
+        int providerIndex = ThreadLocalRandom.current().nextInt(providers.size());
+        UUID provider = providers.get(providerIndex);
         UUID id = UUID.randomUUID();
         CompletableFuture<Long> reply = new CompletableFuture<>();
         pending.put(id, reply);
@@ -63,6 +69,7 @@ final class DispatchClient {
                 .handle((receivedAt, failure) -> {
                     if (failure == null) {
                         latencies.add((receivedAt - sentAt) / 1e6);
+                        if (trace != null) trace.completed(id, sentAt, receivedAt, index, providerIndex);
                     } else {
                         pending.remove(id);
                         timeouts.incrementAndGet();

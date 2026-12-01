@@ -226,9 +226,13 @@ producers: a session's own acks, plus every *other* session's forwards and fanou
 - **A queue rather than a lock, because that is what makes a slow consumer a *local* problem.** A lock
   would hold the *sending* connection hostage to the *receiving* connection's TCP window, so one
   stalled client would stall every publisher fanning out to it. `enqueue` never touches the socket.
-- **Bounded (1024) with drop-oldest**, so a consumer that stops reading sheds its own backlog rather
+- **Bounded with drop-oldest**, so a consumer that stops reading sheds its own backlog rather
   than growing the broker's memory or blocking the publisher. The queue's own `size()` is the backlog
-  count.
+  count. The bound is `messagebus.send-queue-capacity` (default 1024, `SendRing.DEFAULT_CAPACITY`),
+  passed from `Bus` through `Session`. Size it to the deepest burst one consumer must absorb without
+  loss: a subscriber gets one frame per publish, a publisher one ack per publish. Fanout frames are
+  `retainedDuplicate`s of one buffer, so depth costs views, not copies. The first drop on a connection
+  logs a WARN. `SendRingTest` pins drop-oldest past the bound and losslessness within it.
 - **`Session.send` reports only that the frame was queued.** A sender has no useful response to
   another connection's socket dying. A write failure fires `exceptionCaught` on the *destination*,
   which closes that connection.

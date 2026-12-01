@@ -10,8 +10,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BiConsumer;
-import java.util.function.Consumer;
 
 /**
  * Base for {@link ChannelProvider} and {@link ChannelClient}: a connected {@link Router} plus the topic
@@ -44,6 +44,19 @@ public abstract class ChannelBase {
     private final Map<UUID, List<BiConsumer<Header, JsonNode>>> topicHandlers = new HashMap<>();
     private final Map<String, UUID> topicIds = new HashMap<>();
     private final Object tableLock = new Object();
+
+    /**
+     * Requests awaiting their ack (awaitAck) or reply (callOnTopic), by the correlation id the Broker
+     * echoes in replyTo. Resolved by onMessage, the one handleMessage subscription, so matching an
+     * incoming frame is one map lookup however many are outstanding. A listener per request would cost
+     * every frame one call per outstanding request, and an add and remove each copying the handler
+     * list: quadratic for a provider publishing faster than its acks come back.
+     */
+    private final ConcurrentHashMap<UUID, PendingAck> pendingAcks = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<UUID, CompletableFuture<JsonNode>> pendingCalls = new ConcurrentHashMap<>();
+
+    private record PendingAck(String type, CompletableFuture<BrokerAck> future) {
+    }
 
     private final Router router;
 
@@ -189,6 +202,14 @@ public abstract class ChannelBase {
     private void onMessage(Message<JsonNode> message) {
         Header header = message.header();
 
+        // A correlated answer completes its request, then carries on below exactly as before: the
+        // tables replace per-request listeners, which ran alongside this one rather than instead of it.
+        UUID replyTo = header.replyTo();
+        if (replyTo != null) {
+            if (!pendingAcks.isEmpty()) completeAck(replyTo, message);
+            if (!pendingCalls.isEmpty()) completeCall(replyTo, message);
+        }
+
         // An unsolicited topic.resolved tells us the id of a topic we addressed by name; cache it so
         // subsequent sends carry the id, and so its handlers become reachable by id — but only on the
         // handle for that channel, since every handle on the connection sees the ack.
@@ -241,21 +262,36 @@ public abstract class ChannelBase {
 
     private CompletableFuture<BrokerAck> awaitAck(Header header, Object body, String ackType) {
         UUID correlationId = header.replyTo();
-        CompletableFuture<BrokerAck> ack = new CompletableFuture<>();
-
-        Consumer<Message<JsonNode>> onAck = message -> {
-            if (!ackType.equals(message.header().type())) return;
-            if (!correlationId.equals(message.header().replyTo())) return;
-
-            BrokerAck parsed = Json.convert(message.body(), BrokerAck.class);
-            if (parsed != null) ack.complete(parsed);
-        };
-
-        router.handleMessage().add(onAck);
+        PendingAck pending = new PendingAck(ackType, new CompletableFuture<>());
+        pendingAcks.put(correlationId, pending);
 
         return router.sendMessage(header, body)
-                .thenCompose(ignored -> ack)
-                .whenComplete((ignored, failure) -> router.handleMessage().remove(onAck));
+                .thenCompose(ignored -> pending.future())
+                .whenComplete((ignored, failure) -> pendingAcks.remove(correlationId, pending));
+    }
+
+    /** Completes the request awaiting this ack, if its type matches and its body parses. */
+    private void completeAck(UUID correlationId, Message<JsonNode> message) {
+        PendingAck pending = pendingAcks.get(correlationId);
+        if (pending == null || !pending.type().equals(message.header().type())) return;
+
+        BrokerAck parsed = Json.convert(message.body(), BrokerAck.class);
+        if (parsed != null && pendingAcks.remove(correlationId, pending)) pending.future().complete(parsed);
+    }
+
+    /**
+     * Completes the call awaiting this reply. A frame this client sent is never a reply to it: the
+     * request carries the same verb and the same correlation id as the answer it waits for, so origin
+     * is the only thing separating them, and anything looping a send back inbound would otherwise
+     * complete the call with its own argument.
+     */
+    private void completeCall(UUID correlationId, Message<JsonNode> message) {
+        Header header = message.header();
+        if (!Verbs.DISPATCH.equals(header.type())) return;
+        if (header.from() != null && header.from().equals(router.routeId())) return;
+
+        CompletableFuture<JsonNode> reply = pendingCalls.remove(correlationId);
+        if (reply != null) reply.complete(message.body());
     }
 
     /**
@@ -286,25 +322,11 @@ public abstract class ChannelBase {
     CompletableFuture<JsonNode> callOnTopic(String topic, Object body) {
         UUID correlationId = UUID.randomUUID();
         CompletableFuture<JsonNode> reply = new CompletableFuture<>();
-
-        Consumer<Message<JsonNode>> onReply = message -> {
-            if (!Verbs.DISPATCH.equals(message.header().type())) return;
-            if (!correlationId.equals(message.header().replyTo())) return;
-
-            // A frame this client sent is never a reply to it. The request carries the same verb and the
-            // same correlation id as the answer it waits for, so origin is the only thing separating
-            // them — and anything looping a send back inbound would otherwise complete the call with its
-            // own argument.
-            if (message.header().from() != null && message.header().from().equals(router.routeId())) return;
-
-            reply.complete(message.body());
-        };
-
-        router.handleMessage().add(onReply);
+        pendingCalls.put(correlationId, reply);
 
         return router.sendMessage(Header.of(Verbs.DISPATCH, destinationFor(topic), correlationId), body)
                 .thenCompose(ignored -> reply)
-                .whenComplete((ignored, failure) -> router.handleMessage().remove(onReply));
+                .whenComplete((ignored, failure) -> pendingCalls.remove(correlationId, reply));
     }
 
     /**

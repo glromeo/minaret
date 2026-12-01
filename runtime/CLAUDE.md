@@ -63,15 +63,21 @@ so the handler's contract is one occurrence at a time regardless of framing.
 
 ## Request/reply correlation
 
-Three correlators, one shape: `ChannelBase.awaitAck` (every control-plane round trip on a handle),
-`ChannelBase.callOnTopic` (data-plane request/reply) and `Router.sendSubscribe` (`on`'s ack). Each
-arms a `handleMessage` handler, sends, completes on the first matching frame and removes the handler
-however it ends. Collapsing them into one predicate-taking `awaitReply` is in `TODO.md`; a fourth copy
-belongs in that primitive instead.
+Three correlators: `ChannelBase.awaitAck` (every control-plane round trip on a handle, and every
+publish), `ChannelBase.callOnTopic` (data-plane request/reply) and `Router.sendSubscribe` (`on`'s ack).
 
-- **They match on a predicate, not a bare correlation id**, because the callers filter on different
-  things: an ack on `type` + `replyTo`, a dispatch reply on those *plus origin*. A frame a correlator
-  rejects is left to the other `handleMessage` subscribers, so none consumes what it didn't ask for.
+- **`ChannelBase`'s two are tables, not listeners.** `pendingAcks` (correlation id → expected ack
+  type + future) and `pendingCalls` (correlation id → future) are resolved by the handle's one
+  `onMessage` subscription, so matching a frame is one map lookup however many are outstanding. A
+  handler armed per request was O(outstanding) per frame and copied `Emitter`'s
+  `CopyOnWriteArrayList` twice per request. That is quadratic for a provider publishing faster than
+  its acks return: it made the benchmark's publisher the bottleneck at a few thousand publishes in
+  flight. `ChannelBaseTest` pins the matching rules and an open-loop burst. `Router.sendSubscribe` still arms a handler, since subscribes are rare. Collapsing all
+  three into one `awaitReply` primitive is in `TODO.md`.
+- **They match on more than a bare correlation id**, because the callers filter on different
+  things: an ack on `type` + `replyTo`, a dispatch reply on those *plus origin*. A matched frame still
+  continues through `onMessage` and to the other `handleMessage` subscribers, so none consumes what
+  it didn't ask for.
 - **Correlating on `replyTo` is load-bearing.** `handleMessage` is multicast, so two concurrent
   requests of the same ack type on one connection see each other's acks. Without the id they would
   complete each other's future.
@@ -159,8 +165,10 @@ exist on **both** handles: `proxy` is always "what I send", `bind` always "what 
   `IllegalStateException` from the JDK.
 - **A `WebSocketConnection` does not hold one socket for life.** Each connect builds a fresh socket,
   which is what makes reconnecting work.
-- **`Emitter` iterates a copy-on-write snapshot**, because every correlator removes its own handler
-  from inside the emit that resolved it.
+- **`Emitter` iterates a copy-on-write snapshot**, because a handler may remove itself from inside
+  the emit that invoked it (`Router.sendSubscribe` does). That makes add and remove copy the list,
+  which is right for long-lived subscribers and wrong for per-request correlation, hence
+  `ChannelBase`'s tables.
 - **`WebSocketConnection.trustingLocalhostClient()` disables certificate validation** so a local dev
   certificate is reachable. It is a development affordance and is named like one. A deployment with a
   real certificate passes a plain `HttpClient` through `Channels.connect(URI, ClientInfo)`.

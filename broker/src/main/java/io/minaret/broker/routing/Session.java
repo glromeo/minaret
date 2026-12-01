@@ -73,6 +73,7 @@ public final class Session extends ChannelInboundHandlerAdapter {
     private final BrokerMetrics metrics;
     private final ChannelGroup sockets;
     private final Json.Encoded okAck;
+    private final int sendQueueCapacity;
 
     private final Frame frame = new Frame();
     private final Policy policy = new Policy();
@@ -102,6 +103,7 @@ public final class Session extends ChannelInboundHandlerAdapter {
         this.metrics = bus.metrics;
         this.sockets = bus.sockets;
         this.okAck = bus.okAck;
+        this.sendQueueCapacity = bus.sendQueueCapacity;
     }
 
     /**
@@ -155,7 +157,7 @@ public final class Session extends ChannelInboundHandlerAdapter {
     public void handlerAdded(ChannelHandlerContext ctx) {
         ctx.channel().config().setAllocator(PooledByteBufAllocator.DEFAULT);
         this.ctx = ctx;
-        this.ring = new SendRing(ctx.channel(), metrics);
+        this.ring = new SendRing(ctx.channel(), metrics, sendQueueCapacity);
         sockets.add(ctx.channel());
     }
 

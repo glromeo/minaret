@@ -27,6 +27,10 @@ micronaut:
 
 messagebus:
   realm: Default
+  # Frames each connection may have queued before the oldest are dropped (see SendRing). Size it to
+  # the deepest burst a consumer must absorb without loss: one frame per publish for a subscriber,
+  # one ack per publish for a publisher.
+  send-queue-capacity: 1024
   idl:
     # The directory the IDL repository keeps .idl documents in (gitignored scratch for development).
     path: idl

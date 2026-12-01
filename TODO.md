@@ -40,7 +40,9 @@ is not recorded here; that is what `git log` and the `CLAUDE.md` files are for.
 
 - [ ] **The runtime's request/reply correlator is written three times**: `ChannelBase.awaitAck`,
       `ChannelBase.callOnTopic`, `Router.sendSubscribe`. Collapse them into one predicate-taking
-      `Router.awaitReply`.
+      `Router.awaitReply`. Start from `ChannelBase`'s `pendingAcks`/`pendingCalls` tables, resolved in
+      `onMessage` at one lookup per frame: per-request `handleMessage` listeners are quadratic under
+      open-loop load, so `awaitReply` must keep the table shape, not the listener one.
 
 - [ ] **Known broker quirks** (`broker/CLAUDE.md`): the
       `broker.connections.active` drift on supersede, the repeated `channel.registered` on a same-route

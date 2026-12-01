@@ -33,9 +33,9 @@ export class Emitter {
 
     /**
      * Iterates a snapshot, so a handler that unsubscribes itself (or subscribes another) mid-emit
-     * doesn't shift the list out from under the walk — which the request/ack helpers do on every
-     * single round trip, since each one removes its correlator from inside the emit that resolved
-     * it.
+     * doesn't shift the list out from under the walk, as Router's `on` correlator does. The copy is
+     * per frame, which is why per-request correlation lives in ChannelBase's tables rather than in
+     * one handler per request here.
      */
     emit(...args) {
         for (const handler of [...this.#handlers]) {

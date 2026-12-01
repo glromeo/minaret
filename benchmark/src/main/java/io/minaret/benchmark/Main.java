@@ -16,15 +16,18 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.IntFunction;
+import java.util.stream.IntStream;
 
 /**
  * Load generator for a live broker, in one of two modes that measure different broker paths and do
  * not compare (see Options.Mode).
  *
  * - dispatch: `--clients` clients each send `--messagesPerClient` requests to random providers among
- *   `--providers`, `--perClientInFlight` at a time, and time each round trip.
+ *   `--providers`, `--perClientInFlight` at a time (closed loop) or at `--dispatchRate` per second
+ *   overall (open loop), and time each round trip.
  * - fanout: one provider publishes `--publishes` messages on one topic to `--subscribers`
- *   subscribers, and every delivery is timed from its publish.
+ *   subscribers, at `--publishRate` per second (0: unpaced), and every delivery is timed from its
+ *   publish.
  *
  * Every worker is a full client (its own Router and socket) in this one process, so the benchmark
  * competes with the broker for the machine: its numbers are for A/B comparison, not capacity.
@@ -44,7 +47,7 @@ public final class Main {
         String realm = Realm.resolve();
 
         LOG.log(Level.INFO, "Discovering broker in realm {0}...", realm);
-        Connector connector = Connector.discover(realm, options.httpClients());
+        Connector connector = Connector.discover(realm, options);
         LOG.log(Level.INFO, "Broker found at {0}", connector.broker());
 
         List<Router> routers = new ArrayList<>();
@@ -58,11 +61,13 @@ public final class Main {
         }
     }
 
-    private static Report dispatch(Options options, Connector connector, List<Router> routers) {
+    private static Report dispatch(Options options, Connector connector, List<Router> routers) throws IOException {
+        Trace trace = options.trace() == null ? null : new Trace(options.clients() * options.messagesPerClient());
+
         LOG.log(Level.INFO, "Connecting {0} providers...", options.providers());
         List<Router> providers = connectAll(options.providers(), options.connectConcurrency(), connector, i -> "benchmark-provider-" + i);
         routers.addAll(providers);
-        providers.forEach(DispatchProvider::serve);
+        providers.forEach(provider -> DispatchProvider.serve(provider, trace));
         List<UUID> providerIds = providers.stream().map(Router::routeId).toList();
 
         LOG.log(Level.INFO, "Connecting {0} clients...", options.clients());
@@ -72,19 +77,31 @@ public final class Main {
         Latencies latencies = new Latencies(options.clients() * options.messagesPerClient());
         AtomicInteger timeouts = new AtomicInteger();
         String filler = Payload.filler(options.payloadBytes());
-        List<DispatchClient> clients = clientRouters.stream()
-                .map(router -> new DispatchClient(router, providerIds, filler, options, latencies, timeouts))
+        List<DispatchClient> clients = IntStream.range(0, clientRouters.size())
+                .mapToObj(i -> new DispatchClient(clientRouters.get(i), i, providerIds, filler, options, latencies, timeouts, trace))
                 .toList();
 
         LOG.log(Level.INFO, "Sending {0} messages ({1} clients x {2} each)...",
                 (long) options.clients() * options.messagesPerClient(), options.clients(), options.messagesPerClient());
 
+        long cpuBefore = BrokerCpu.sample(options);
         long start = System.nanoTime();
-        CompletableFuture.allOf(clients.stream().map(DispatchClient::run).toArray(CompletableFuture[]::new)).join();
+        if (options.dispatchRate() > 0)
+            Pacer.openLoop(clients.size() * options.messagesPerClient(), options.dispatchRate(), i -> clients.get(i % clients.size()).sendOne()).join();
+        else
+            CompletableFuture.allOf(clients.stream().map(DispatchClient::run).toArray(CompletableFuture[]::new)).join();
         Duration elapsed = Duration.ofNanos(System.nanoTime() - start);
+        Duration brokerCpu = BrokerCpu.between(cpuBefore, BrokerCpu.sample(options));
 
         if (timeouts.get() > 0) LOG.log(Level.WARNING, "{0} requests got no reply within {1}", timeouts.get(), options.replyTimeout());
-        return report(Options.Mode.DISPATCH, latencies, elapsed);
+        writeTrace(trace, options);
+        return report(Options.Mode.DISPATCH, latencies, timeouts.get(), elapsed, brokerCpu);
+    }
+
+    private static void writeTrace(Trace trace, Options options) throws IOException {
+        if (trace == null) return;
+        trace.write(options.trace());
+        LOG.log(Level.INFO, "Wrote per-request trace to {0}", options.trace().toAbsolutePath());
     }
 
     private static Report fanout(Options options, Connector connector, List<Router> routers) throws InterruptedException {
@@ -116,22 +133,44 @@ public final class Main {
         requireAll("subscribers", connected.get(), options.subscribers());
 
         String filler = Payload.filler(options.payloadBytes());
-        LOG.log(Level.INFO, "Publishing {0} messages to {1} subscribers ({2} deliveries)...",
-                options.publishes(), options.subscribers(), expected);
+        LOG.log(Level.INFO, "Publishing {0} messages to {1} subscribers ({2} deliveries, rate {3}/s)...",
+                options.publishes(), options.subscribers(), expected, options.publishRate() <= 0 ? "unpaced" : options.publishRate());
 
+        // Open-loop: no publish waits on its ack inside the loop (see Pacer), and the acks are only
+        // checked once the run is over.
+        List<CompletableFuture<Void>> acks = new ArrayList<>(options.publishes());
+        long cpuBefore = BrokerCpu.sample(options);
         long start = System.nanoTime();
+        Pacer pacer = new Pacer(start, options.publishRate());
         for (int i = 0; i < options.publishes(); i++) {
+            pacer.awaitSlot(i);
             UUID id = UUID.randomUUID();
             recorder.published(id, System.nanoTime());
-            publisher.publish(FANOUT_TOPIC, new Payload(id, filler)).join();
+            acks.add(publisher.publish(FANOUT_TOPIC, new Payload(id, filler)));
         }
 
         // The ack says the broker accepted the publish, not that every subscriber received it: stopping
         // the clock at the last ack would report a throughput the subscribers never saw.
         drain(recorder.latencies(), expected, options.replyTimeout());
         Duration elapsed = Duration.ofNanos(System.nanoTime() - start);
+        Duration brokerCpu = BrokerCpu.between(cpuBefore, BrokerCpu.sample(options));
 
-        return report(Options.Mode.FANOUT, recorder.latencies(), elapsed);
+        // Acks are outside the timed window: a delivery can land before its publish's ack, so give the
+        // stragglers the reply timeout before calling any of them missing.
+        try {
+            CompletableFuture.allOf(acks.toArray(CompletableFuture[]::new))
+                    .orTimeout(options.replyTimeout().toMillis(), java.util.concurrent.TimeUnit.MILLISECONDS).join();
+        } catch (RuntimeException e) {
+            // counted below
+        }
+        long refused = acks.stream().filter(CompletableFuture::isCompletedExceptionally).count();
+        long unacked = acks.stream().filter(ack -> !ack.isDone()).count();
+        if (refused > 0) LOG.log(Level.WARNING, "{0} publishes were refused", refused);
+        if (unacked > 0) LOG.log(Level.WARNING, "{0} publishes were never acked within {1}", unacked, options.replyTimeout());
+        int lost = expected - recorder.latencies().count();
+        if (lost > 0) LOG.log(Level.WARNING, "{0} of {1} deliveries never arrived", lost, expected);
+
+        return report(Options.Mode.FANOUT, recorder.latencies(), lost, elapsed, brokerCpu);
     }
 
     /**
@@ -174,13 +213,13 @@ public final class Main {
         if (connected < expected) throw new IllegalStateException(connected + " of " + expected + " " + what + " connected");
     }
 
-    private static Report report(Options.Mode mode, Latencies latencies, Duration elapsed) {
+    private static Report report(Options.Mode mode, Latencies latencies, int lost, Duration elapsed, Duration brokerCpu) {
         double[] samples = latencies.snapshot();
         if (samples.length == 0) {
             LOG.log(Level.ERROR, "Nothing was received; no report.");
             return null;
         }
-        return Report.of(mode, samples, elapsed);
+        return Report.of(mode, samples, lost, elapsed, brokerCpu);
     }
 
     /**

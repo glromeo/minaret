@@ -35,9 +35,12 @@ final class Connector {
         for (int i = 0; i < this.httpClients.length; i++) this.httpClients[i] = WebSocketConnection.trustingLocalhostClient();
     }
 
-    static Connector discover(String realm, int httpClients) throws IOException {
-        int port = BrokerDiscovery.discover(realm).port();
-        return new Connector(URI.create("wss://localhost:" + port + "/msgbus"), httpClients);
+    static Connector discover(String realm, Options options) throws IOException {
+        int port = options.port() > 0 ? options.port() : BrokerDiscovery.discover(realm).port();
+        // --tls=false is for a broker run with micronaut.server.ssl.enabled=false, to keep TLS out
+        // of a comparison with a broker that serves plain ws.
+        String scheme = options.tls() ? "wss" : "ws";
+        return new Connector(URI.create(scheme + "://localhost:" + port + "/msgbus"), options.httpClients());
     }
 
     URI broker() {

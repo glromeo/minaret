@@ -33,6 +33,11 @@ import { WebSocketConnection } from "./websocket-connection.js";
  */
 let inFlightRequest = null;
 
+/** Removes table's entry for id only if it is still entry, so a late cleanup never removes a successor's. */
+function forget(table, id, entry) {
+    if (table.get(id) === entry) table.delete(id);
+}
+
 /**
  * Base for ChannelProvider and ChannelClient: a connected Router plus the topic dispatch table both
  * sides share. One handleMessage subscription however many topics are registered.
@@ -51,6 +56,17 @@ export class ChannelBase {
     #topicHandlers = new Map();
 
     #topicIds = new Map();
+
+    /**
+     * Requests awaiting their ack (#awaitAck: { ackType, deferred }) or reply (callOnTopic: a
+     * deferred), by the correlation id the Broker echoes in replyTo. Resolved by #onMessage, the one
+     * handleMessage subscription, so matching a frame is one lookup however many are outstanding. A
+     * listener per request would make every frame walk, and Emitter.emit copy, one handler per
+     * outstanding request: quadratic for a provider publishing faster than its acks come back.
+     */
+    #pendingAcks = new Map();
+
+    #pendingCalls = new Map();
 
     constructor(router, log) {
         this.router = router;
@@ -165,29 +181,18 @@ export class ChannelBase {
      * Dispatches body on topic and completes with the provider's reply — the only request/reply path
      * on a handle.
      *
-     * Correlated by replyTo through Router.handleMessage rather than a topic handler. The Broker
-     * routes a reply by correlation id regardless of subscription, so a caller doing request/reply
-     * must not have to join the topic's fanout just to hear its own answer.
+     * Correlated by replyTo through #pendingCalls rather than a topic handler. The Broker routes a
+     * reply by correlation id regardless of subscription, so a caller doing request/reply must not
+     * have to join the topic's fanout just to hear its own answer.
      *
-     * No implicit timeout, matching Router.connect — pass a signal to bound the wait.
+     * No implicit timeout, matching Router.connect — pass a signal to bound the wait. An abort
+     * unwinds through the finally, so it removes the entry too.
      */
     async callOnTopic(topic, body, { signal } = {}) {
         const correlationId = newGuid();
         const reply = createDeferred(signal);
+        this.#pendingCalls.set(correlationId, reply);
 
-        const onReply = message => {
-            if (message.header.type !== Verbs.Dispatch || message.header.replyTo !== correlationId) return;
-
-            // A frame this client sent is never a reply to it. The request carries the same verb and
-            // the same correlation id as the answer it awaits, so the two are told apart only by
-            // origin — and anything that loops a send back inbound (a shared transport, a provider
-            // subscribed to its own topic) would otherwise complete the call with its own argument.
-            if (message.header.from === this.router.routeId) return;
-
-            reply.resolve(message.body);
-        };
-
-        this.router.handleMessage.add(onReply);
         try {
             await this.router.sendMessage(
                 header(Verbs.Dispatch, this.destinationFor(topic), { replyTo: correlationId }),
@@ -197,7 +202,7 @@ export class ChannelBase {
 
             return await reply.promise;
         } finally {
-            this.router.handleMessage.remove(onReply);
+            forget(this.#pendingCalls, correlationId, reply);
         }
     }
 
@@ -243,23 +248,51 @@ export class ChannelBase {
     }
 
     async #awaitAck(request, body, ackType, signal) {
-        const ack = createDeferred(signal);
+        const pending = { ackType, deferred: createDeferred(signal) };
+        this.#pendingAcks.set(request.replyTo, pending);
 
-        const onAck = message => {
-            if (message.header.type !== ackType || message.header.replyTo !== request.replyTo) return;
-            ack.resolve(message.body);
-        };
-
-        this.router.handleMessage.add(onAck);
         try {
             await this.router.sendMessage(request, body, { signal });
-            return await ack.promise;
+            return await pending.deferred.promise;
         } finally {
-            this.router.handleMessage.remove(onAck);
+            forget(this.#pendingAcks, request.replyTo, pending);
         }
     }
 
+    /** Resolves the request awaiting this ack, if its type is the one that request expects. */
+    #completeAck(correlationId, message) {
+        const pending = this.#pendingAcks.get(correlationId);
+        if (pending === undefined || pending.ackType !== message.header.type) return;
+
+        this.#pendingAcks.delete(correlationId);
+        pending.deferred.resolve(message.body);
+    }
+
+    /**
+     * Resolves the call awaiting this reply. A frame this client sent is never a reply to it: the
+     * request carries the same verb and the same correlation id as the answer it awaits, so the two
+     * are told apart only by origin, and anything that loops a send back inbound (a shared transport,
+     * a provider subscribed to its own topic) would otherwise complete the call with its own argument.
+     */
+    #completeCall(correlationId, message) {
+        if (message.header.type !== Verbs.Dispatch || message.header.from === this.router.routeId) return;
+
+        const reply = this.#pendingCalls.get(correlationId);
+        if (reply === undefined) return;
+
+        this.#pendingCalls.delete(correlationId);
+        reply.resolve(message.body);
+    }
+
     #onMessage(message) {
+        // A correlated answer resolves its request, then carries on below exactly as before: the
+        // tables replace per-request listeners, which ran alongside this one rather than instead of it.
+        const replyTo = message.header.replyTo;
+        if (replyTo) {
+            if (this.#pendingAcks.size > 0) this.#completeAck(replyTo, message);
+            if (this.#pendingCalls.size > 0) this.#completeCall(replyTo, message);
+        }
+
         // An unsolicited topic.resolved names the id of a topic this handle addressed by path. Cached,
         // so later sends carry the id and the topic's handlers become reachable by it — but only by the
         // handle on that channel, since every handle on the connection sees the ack.

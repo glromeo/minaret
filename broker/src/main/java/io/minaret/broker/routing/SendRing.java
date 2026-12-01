@@ -7,6 +7,8 @@ import io.netty.channel.Channel;
 import io.netty.channel.ChannelFutureListener;
 import io.netty.handler.codec.http.websocketx.CloseWebSocketFrame;
 import io.netty.util.internal.PlatformDependent;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.util.Queue;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -21,22 +23,31 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * once.
  *
  * A slow consumer stays a local problem. A producer never touches the socket, and the
- * backlog is bounded at CAPACITY with drop-oldest, so a consumer that stops reading sheds its own
- * backlog. The bound counts frames still in this queue. Netty's outbound buffer, gated by channel
- * writability, holds the frames already handed to the socket.
+ * backlog is bounded at capacity (messagebus.send-queue-capacity, default DEFAULT_CAPACITY) with
+ * drop-oldest, so a consumer that stops reading sheds its own backlog. The bound counts frames still
+ * in this queue. Netty's outbound buffer, gated by channel writability, holds the frames already
+ * handed to the socket.
+ *
+ * Size the capacity to the deepest burst one connection must absorb without loss: a subscriber gets
+ * one frame per publish on its topics, a publisher one ack per publish. A fanout frame is a
+ * retainedDuplicate of one shared buffer, so a deep backlog of fanout costs a view per frame, not a
+ * copy of the payload. The first drop on a connection is logged, so a lossy configuration shows up.
  *
  * Ownership of each buffer passes to the ring on enqueue. The ring releases it by writing it
  * (Netty releases after the write), by dropping it, or by discarding it once the channel is gone.
  */
 final class SendRing {
 
-    static final int CAPACITY = 1024;
+    private static final Logger log = LoggerFactory.getLogger(SendRing.class);
+
+    static final int DEFAULT_CAPACITY = 1024;
 
     /** Built once per ring and resubmitted for every burst, so scheduling allocates nothing. */
     private final Runnable drain = this::drain;
 
     private final Channel channel;
     private final BrokerMetrics metrics;
+    private final int capacity;
     /** Netty's JCTools MPSC queue, whose size() is two index reads, so it is the backlog count too. */
     private final Queue<ByteBuf> queue = PlatformDependent.newMpscQueue();
     private final AtomicBoolean scheduled = new AtomicBoolean();
@@ -44,10 +55,18 @@ final class SendRing {
     private volatile boolean closing;
     private volatile String closeReason;
     private boolean closeSent;
+    /** Event-loop confined. */
+    private boolean dropLogged;
 
     SendRing(Channel channel, BrokerMetrics metrics) {
+        this(channel, metrics, DEFAULT_CAPACITY);
+    }
+
+    SendRing(Channel channel, BrokerMetrics metrics, int capacity) {
+        if (capacity <= 0) throw new IllegalArgumentException("send queue capacity must be positive: " + capacity);
         this.channel = channel;
         this.metrics = metrics;
+        this.capacity = capacity;
     }
 
     /** Takes ownership of frame, a finished socket buffer from FrameWriter. */
@@ -86,7 +105,13 @@ final class SendRing {
             return;
         }
 
-        for (int excess = queue.size() - CAPACITY; excess > 0; excess--) {
+        int excess = queue.size() - capacity;
+        if (excess > 0 && !dropLogged) {
+            dropLogged = true;
+            log.warn("Send queue for {} over capacity {}: dropping its {} oldest frames (logged once per connection; "
+                    + "raise messagebus.send-queue-capacity if this consumer must not lose frames)", channel.remoteAddress(), capacity, excess);
+        }
+        for (; excess > 0; excess--) {
             ByteBuf oldest = queue.poll();
             if (oldest == null) break;
             oldest.release();

@@ -18,12 +18,13 @@ final class DispatchProvider {
     private DispatchProvider() {
     }
 
-    static void serve(Router router) {
+    static void serve(Router router, Trace trace) {
         router.handleMessage().add(message -> {
             Header header = message.header();
             // from is null on broker-originated frames: nobody to reply to.
             if (!REQUEST.equals(header.type()) || header.from() == null) return;
 
+            if (trace != null) trace.providerSaw(Payload.idOf(message.body()));
             router.sendMessage(Header.of(REPLY, Destination.ofId(header.from())), message.body());
         });
     }
