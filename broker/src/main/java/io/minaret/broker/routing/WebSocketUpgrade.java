@@ -54,6 +54,19 @@ final class WebSocketUpgrade extends ChannelInboundHandlerAdapter {
     /** The keepalive period. Session pings after one silent period and closes after a second. */
     private static final long KEEPALIVE_SECONDS = 30;
 
+    /** The /msgbus handshake and decoder settings: immutable, so every upgrade shares this one instance. */
+    private static final WebSocketServerProtocolConfig PROTOCOL_CONFIG = WebSocketServerProtocolConfig.newBuilder()
+            .websocketPath(PATH)
+            .checkStartsWith(false)
+            .handleCloseFrames(true)
+            .dropPongFrames(true)
+            .decoderConfig(WebSocketDecoderConfig.newBuilder()
+                    .maxFramePayloadLength(Wire.MAX_MESSAGE_BYTES)
+                    .allowExtensions(false)
+                    .withUTF8Validator(false)
+                    .build())
+            .build();
+
     private final Broker broker;
 
     /** Set between a /msgbus request rejected with 400 and its last content, so its body is swallowed. */
@@ -89,27 +102,17 @@ final class WebSocketUpgrade extends ChannelInboundHandlerAdapter {
         while (pipeline.last() != this) pipeline.removeLast();
         if (pipeline.get(ChannelPipelineCustomizer.HANDLER_IDLE_STATE) != null) pipeline.remove(ChannelPipelineCustomizer.HANDLER_IDLE_STATE);
 
-        WebSocketServerProtocolConfig config = WebSocketServerProtocolConfig.newBuilder()
-                .websocketPath(PATH)
-                .checkStartsWith(false)
-                .handleCloseFrames(true)
-                .dropPongFrames(true)
-                .decoderConfig(WebSocketDecoderConfig.newBuilder()
-                        .maxFramePayloadLength(Wire.MAX_MESSAGE_BYTES)
-                        .allowExtensions(false)
-                        .withUTF8Validator(false)
-                        .build())
-                .build();
-
         pipeline.addLast("msgbus-idle", new IdleStateHandler(KEEPALIVE_SECONDS, 0, 0, TimeUnit.SECONDS));
-        pipeline.addLast("msgbus-protocol", new WebSocketServerProtocolHandler(config));
+        pipeline.addLast("msgbus-protocol", new WebSocketServerProtocolHandler(PROTOCOL_CONFIG));
         pipeline.addLast("msgbus-aggregator", new WebSocketFrameAggregator(Wire.MAX_MESSAGE_BYTES));
         pipeline.addLast("msgbus-session", broker.newSession());
 
         ctx.fireChannelRead(msg);
         pipeline.remove(this);
-        // Micronaut's HTTP/1 pipeline turns autoRead off and pulls each request with ctx.read() from
-        // the handler just removed. Without this the handshake completes and nothing is read again.
+
+        // Flow control is ours now. Micronaut turns autoRead off for its backpressure, calling read()
+        // from the handlers just removed, so without this the socket stalls after the handshake.
+        // SendRing bounds each consumer instead.
         ctx.channel().config().setAutoRead(true);
     }
 
