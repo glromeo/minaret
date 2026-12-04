@@ -25,7 +25,7 @@ load-bearing, and arguments that would otherwise be re-litigated.
 
 ## The pipeline
 
-**`/msgbus` bypasses Micronaut's HTTP stack.** `routing/MsgbusUpgrade` sits after the HTTP codec. On
+**`/msgbus` bypasses Micronaut's HTTP stack.** `routing/WebSocketUpgrade` sits after the HTTP codec. On
 an upgrade it strips Micronaut's handlers and installs, in order:
 - `IdleStateHandler`;
 - `WebSocketServerProtocolHandler` (UTF-8 validation and extensions off);
@@ -51,8 +51,8 @@ of silence.
 ## The session
 
 `routing/Session` is one accepted connection: the receive path, its `SendRing`, the per-session
-state, every verb handler and the teardown. `Bus` holds what every session shares, and
-`MsgbusUpgrade` builds one `Session` per connection from it.
+state, every verb handler and the teardown. `Broker` holds what every session shares, and
+`WebSocketUpgrade` builds one `Session` per connection from it.
 
 - **`dispatch()` switches on `Header.type` as a verb.** An empty `to` means the frame is addressed to
   the broker and goes to a control-plane handler. Otherwise the verb decides which table `to` is
@@ -229,7 +229,7 @@ producers: a session's own acks, plus every *other* session's forwards and fanou
 - **Bounded with drop-oldest**, so a consumer that stops reading sheds its own backlog rather
   than growing the broker's memory or blocking the publisher. The queue's own `size()` is the backlog
   count. The bound is `messagebus.send-queue-capacity` (default 1024, `SendRing.DEFAULT_CAPACITY`),
-  passed from `Bus` through `Session`. Size it to the deepest burst one consumer must absorb without
+  passed from `Broker` through `Session`. Size it to the deepest burst one consumer must absorb without
   loss: a subscriber gets one frame per publish, a publisher one ack per publish. Fanout frames are
   `retainedDuplicate`s of one buffer, so depth costs views, not copies. The first drop on a connection
   logs a WARN. `SendRingTest` pins drop-oldest past the bound and losslessness within it.
@@ -329,7 +329,7 @@ instead of a default every downstream party re-derives, possibly differently.
 - **The discovery port comes from the running server** (`ServerStartupEvent`), not from a configured
   URL. The publisher is a `@Context` bean whose constructor creates the realm's pipe, so a second
   broker in the same realm fails at startup.
-- **`Bus.closeSockets` (`@PreDestroy`) closes every open `/msgbus` socket.** A WebSocket never
+- **`Broker.closeSockets` (`@PreDestroy`) closes every open `/msgbus` socket.** A WebSocket never
   completes as an HTTP request would, and its pipeline no longer holds the Micronaut handlers that
   graceful shutdown waits on. Without the close, one connected client (the monitor page holds one and
   reconnects) would hold shutdown open.

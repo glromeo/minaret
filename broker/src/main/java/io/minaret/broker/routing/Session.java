@@ -93,17 +93,17 @@ public final class Session extends ChannelInboundHandlerAdapter {
     private volatile ClientInfo clientInfo;
     private Uuid routeId;
 
-    /** Copies what it needs out of bus rather than holding it, so the hot path skips a hop. */
-    Session(Bus bus) {
-        this.connections = bus.connections;
-        this.channels = bus.channels;
-        this.events = bus.events;
-        this.identities = bus.identities;
-        this.json = bus.json;
-        this.metrics = bus.metrics;
-        this.sockets = bus.sockets;
-        this.okAck = bus.okAck;
-        this.sendQueueCapacity = bus.sendQueueCapacity;
+    /** Copies what it needs out of broker rather than holding it, so the hot path skips a hop. */
+    Session(Broker broker) {
+        this.connections = broker.connections;
+        this.channels = broker.channels;
+        this.events = broker.events;
+        this.identities = broker.identities;
+        this.json = broker.json;
+        this.metrics = broker.metrics;
+        this.sockets = broker.sockets;
+        this.okAck = broker.okAck;
+        this.sendQueueCapacity = broker.sendQueueCapacity;
     }
 
     /**
@@ -150,7 +150,7 @@ public final class Session extends ChannelInboundHandlerAdapter {
      * Netty 4.2 defaults to AdaptivePoolingAllocator, whose buffers copy another buffer in through
      * src.nioBuffer(), allocating a DirectByteBuffer per copy. That copy is FrameWriter.relay's body
      * copy, so the default would allocate on every relayed frame. Pooled unsafe buffers copy
-     * address to address. Set here rather than in MsgbusUpgrade, so TestBus's EmbeddedChannels
+     * address to address. Set here rather than in WebSocketUpgrade, so TestBus's EmbeddedChannels
      * relay on the same allocator AllocationTest measures.
      */
     @Override

@@ -11,7 +11,7 @@ import jakarta.inject.Inject;
 import jakarta.inject.Singleton;
 
 /**
- * Everything a Session shares with every other session. MsgbusUpgrade builds one Session per
+ * Everything a Session shares with every other session. WebSocketUpgrade builds one Session per
  * connection from it.
  *
  * It also holds every open /msgbus socket in sockets, for shutdown. A WebSocket connection never
@@ -19,7 +19,7 @@ import jakarta.inject.Singleton;
  * graceful shutdown waits on. Closing the sockets here is what lets the Broker stop promptly.
  */
 @Singleton
-public final class Bus {
+public final class Broker {
 
     final ConnectionRegistry connections;
     final ChannelRegistry channels;
@@ -39,13 +39,13 @@ public final class Bus {
     /** Each connection's SendRing bound, messagebus.send-queue-capacity (see SendRing on sizing it). */
     final int sendQueueCapacity;
 
-    public Bus(ConnectionRegistry connections, ChannelRegistry channels, EventRegistry events, IdentityRegistry identities, Json json, BrokerMetrics metrics) {
+    public Broker(ConnectionRegistry connections, ChannelRegistry channels, EventRegistry events, IdentityRegistry identities, Json json, BrokerMetrics metrics) {
         this(connections, channels, events, identities, json, metrics, SendRing.DEFAULT_CAPACITY);
     }
 
     @Inject
-    public Bus(ConnectionRegistry connections, ChannelRegistry channels, EventRegistry events, IdentityRegistry identities, Json json, BrokerMetrics metrics,
-               @Value("${messagebus.send-queue-capacity:" + SendRing.DEFAULT_CAPACITY + "}") int sendQueueCapacity) {
+    public Broker(ConnectionRegistry connections, ChannelRegistry channels, EventRegistry events, IdentityRegistry identities, Json json, BrokerMetrics metrics,
+                  @Value("${messagebus.send-queue-capacity:" + SendRing.DEFAULT_CAPACITY + "}") int sendQueueCapacity) {
         if (sendQueueCapacity <= 0) throw new IllegalArgumentException("messagebus.send-queue-capacity must be positive: " + sendQueueCapacity);
         this.connections = connections;
         this.channels = channels;

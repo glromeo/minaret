@@ -47,21 +47,21 @@ import java.util.concurrent.TimeUnit;
  *
  * UTF-8 validation is off too: the Broker never decodes a relayed body.
  */
-final class MsgbusUpgrade extends ChannelInboundHandlerAdapter {
+final class WebSocketUpgrade extends ChannelInboundHandlerAdapter {
 
-    static final String NAME = "messagebus-upgrade";
+    static final String NAME = "msgbus-websocket-upgrade";
     static final String PATH = "/msgbus";
 
     /** The keepalive period. Session pings after one silent period and closes after a second. */
     private static final long KEEPALIVE_SECONDS = 30;
 
-    private final Bus bus;
+    private final Broker broker;
 
     /** Set between a /msgbus request rejected with 400 and its last content, so its body is swallowed. */
     private boolean discarding;
 
-    MsgbusUpgrade(Bus bus) {
-        this.bus = bus;
+    WebSocketUpgrade(Broker broker) {
+        this.broker = broker;
     }
 
     @Override
@@ -107,7 +107,7 @@ final class MsgbusUpgrade extends ChannelInboundHandlerAdapter {
         pipeline.addLast("msgbus-idle", new IdleStateHandler(KEEPALIVE_SECONDS, 0, 0, TimeUnit.SECONDS));
         pipeline.addLast("msgbus-protocol", new WebSocketServerProtocolHandler(config));
         pipeline.addLast("msgbus-aggregator", new WebSocketFrameAggregator(Wire.MAX_MESSAGE_BYTES));
-        pipeline.addLast("msgbus-session", bus.newSession());
+        pipeline.addLast("msgbus-session", broker.newSession());
 
         ctx.fireChannelRead(msg);
         pipeline.remove(this);
@@ -122,31 +122,31 @@ final class MsgbusUpgrade extends ChannelInboundHandlerAdapter {
     }
 
     /**
-     * Installs MsgbusUpgrade on every HTTP/1.1 connection, directly behind the server codec, once
+     * Installs WebSocketUpgrade on every HTTP/1.1 connection, directly behind the server codec, once
      * Micronaut has built the connection's pipeline.
      */
     @Singleton
     static final class Installer implements BeanCreatedEventListener<NettyServerCustomizer.Registry> {
 
-        private final Bus bus;
+        private final Broker broker;
 
-        Installer(Bus bus) {
-            this.bus = bus;
+        Installer(Broker broker) {
+            this.broker = broker;
         }
 
         @Override
         public NettyServerCustomizer.Registry onCreated(BeanCreatedEvent<NettyServerCustomizer.Registry> event) {
-            event.getBean().register(new Customizer(bus, null));
+            event.getBean().register(new Customizer(broker, null));
             return event.getBean();
         }
 
     }
 
-    private record Customizer(Bus bus, Channel channel) implements NettyServerCustomizer {
+    private record Customizer(Broker broker, Channel channel) implements NettyServerCustomizer {
 
         @Override
         public NettyServerCustomizer specializeForChannel(Channel channel, ChannelRole role) {
-            return role == ChannelRole.CONNECTION ? new Customizer(bus, channel) : this;
+            return role == ChannelRole.CONNECTION ? new Customizer(broker, channel) : this;
         }
 
         @Override
@@ -154,7 +154,7 @@ final class MsgbusUpgrade extends ChannelInboundHandlerAdapter {
             if (channel == null) return;
             ChannelPipeline pipeline = channel.pipeline();
             if (pipeline.get(ChannelPipelineCustomizer.HANDLER_HTTP_SERVER_CODEC) != null)
-                pipeline.addAfter(ChannelPipelineCustomizer.HANDLER_HTTP_SERVER_CODEC, NAME, new MsgbusUpgrade(bus));
+                pipeline.addAfter(ChannelPipelineCustomizer.HANDLER_HTTP_SERVER_CODEC, NAME, new WebSocketUpgrade(broker));
         }
 
     }

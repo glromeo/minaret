@@ -48,7 +48,7 @@ final class TestBus {
     final EventRegistry events = new EventRegistry();
     final IdentityRegistry identities;
     final Json json = new Json(ObjectMapper.getDefault());
-    final Bus bus;
+    final Broker broker;
 
     private final List<Socket> sockets = new ArrayList<>();
 
@@ -58,11 +58,11 @@ final class TestBus {
 
     TestBus(IdentityRegistry identities) {
         this.identities = identities;
-        this.bus = new Bus(connections, channels, events, identities, json, metrics);
+        this.broker = new Broker(connections, channels, events, identities, json, metrics);
     }
 
     Socket open() {
-        Session session = bus.newSession();
+        Session session = broker.newSession();
         Socket socket = new Socket(new EmbeddedChannel(session), session);
         sockets.add(socket);
         return socket;
@@ -70,7 +70,7 @@ final class TestBus {
 
     /** A socket whose every write fails, as a peer that vanished mid-handshake. */
     Socket openFailingWrites() {
-        Session session = bus.newSession();
+        Session session = broker.newSession();
         ChannelOutboundHandlerAdapter dead = new ChannelOutboundHandlerAdapter() {
             @Override
             public void write(ChannelHandlerContext ctx, Object msg, ChannelPromise promise) {
