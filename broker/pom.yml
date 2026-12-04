@@ -15,7 +15,7 @@ packaging: jar
 
 name: "Minaret :: Broker"
 description: >
-  The broker, on Micronaut + raw Netty = routing, channels, events and the IDL repository, with no
+  The broker, on Micronaut + raw Netty: routing, channels, events and the IDL repository, with no
   allocation per relayed frame.
 
 properties:
