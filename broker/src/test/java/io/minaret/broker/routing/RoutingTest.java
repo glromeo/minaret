@@ -93,7 +93,7 @@ class RoutingTest {
         BrokerAck ack = subscriber.body(last, BrokerAck.class);
         assertTrue(ack.ok());
         assertEquals(topicId.toUUID(), ack.topicId());
-        assertNull(bus.channels.topic(topicId).head());
+        assertNull(bus.channels.topic(topicId).head);
 
         int before = subscriber.sent.size();
         bus.registered(provider).send(topicFrame("publish", Destination.ofId(topicId.toUUID()), null, "hi"));

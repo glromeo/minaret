@@ -20,8 +20,13 @@ import java.util.function.BiConsumer;
  * Handlers are keyed by TopicId, the Broker-assigned identity in the header's destination, not by the
  * verb — which is identical for every topic.
  *
- * Callers still work in names. topicIds maps name to id as the Broker reveals it, and pendingByName
- * parks handlers registered before their id is known so nothing is missed in between.
+ * Callers still work in names. topicDestinations maps name to id as the Broker reveals it, and
+ * pendingByName parks handlers registered before their id is known so nothing is missed in between.
+ *
+ * The two tables read per frame, topicHandlers (every inbound frame) and topicDestinations (every
+ * send), are read without a lock: both are concurrent maps, and a handler list is immutable, replaced
+ * whole on the rare write. Writes take tableLock, which keeps the three tables consistent with each
+ * other.
  */
 public abstract class ChannelBase {
 
@@ -41,8 +46,9 @@ public abstract class ChannelBase {
     static final ThreadLocal<Header> IN_FLIGHT_REQUEST = new ThreadLocal<>();
 
     private final Map<String, List<BiConsumer<Header, JsonNode>>> pendingByName = new HashMap<>();
-    private final Map<UUID, List<BiConsumer<Header, JsonNode>>> topicHandlers = new HashMap<>();
-    private final Map<String, UUID> topicIds = new HashMap<>();
+    private final ConcurrentHashMap<UUID, List<BiConsumer<Header, JsonNode>>> topicHandlers = new ConcurrentHashMap<>();
+    /** topic name → its id, as the Destination every send addresses, built once rather than per send. */
+    private final ConcurrentHashMap<String, Destination> topicDestinations = new ConcurrentHashMap<>();
     private final Object tableLock = new Object();
 
     /**
@@ -140,8 +146,8 @@ public abstract class ChannelBase {
      */
     void addTopicHandler(String topic, BiConsumer<Header, JsonNode> handler) {
         synchronized (tableLock) {
-            UUID topicId = topicIds.get(topic);
-            if (topicId != null) topicHandlers.computeIfAbsent(topicId, ignored -> new ArrayList<>()).add(handler);
+            Destination known = topicDestinations.get(topic);
+            if (known != null) appendHandlers(known.id(), List.of(handler));
             else pendingByName.computeIfAbsent(topic, ignored -> new ArrayList<>()).add(handler);
         }
     }
@@ -159,8 +165,8 @@ public abstract class ChannelBase {
         synchronized (tableLock) {
             pendingByName.remove(topic);
 
-            UUID topicId = topicIds.get(topic);
-            if (topicId != null) topicHandlers.remove(topicId);
+            Destination known = topicDestinations.get(topic);
+            if (known != null) topicHandlers.remove(known.id());
 
             // The name-to-id mapping deliberately stays: the topic still exists Broker-side and this
             // handle may still publish, dispatch, or re-subscribe.
@@ -176,11 +182,17 @@ public abstract class ChannelBase {
      */
     void learnTopicId(String topic, UUID topicId) {
         synchronized (tableLock) {
-            topicIds.put(topic, topicId);
-
             List<BiConsumer<Header, JsonNode>> parked = pendingByName.remove(topic);
-            if (parked != null) topicHandlers.computeIfAbsent(topicId, ignored -> new ArrayList<>()).addAll(parked);
+            if (parked != null) appendHandlers(topicId, parked);
+            topicDestinations.put(topic, Destination.ofId(topicId));
         }
+    }
+
+    /** Replaces topicId's handler list with a longer immutable one. Caller holds tableLock. */
+    private void appendHandlers(UUID topicId, List<BiConsumer<Header, JsonNode>> added) {
+        List<BiConsumer<Header, JsonNode>> handlers = new ArrayList<>(topicHandlers.getOrDefault(topicId, List.of()));
+        handlers.addAll(added);
+        topicHandlers.put(topicId, List.copyOf(handlers));
     }
 
     /**
@@ -193,10 +205,8 @@ public abstract class ChannelBase {
      * carries it.
      */
     Destination destinationFor(String topic) {
-        synchronized (tableLock) {
-            UUID topicId = topicIds.get(topic);
-            return topicId != null ? Destination.ofId(topicId) : Destination.ofPath(channelName(), topic);
-        }
+        Destination known = topicDestinations.get(topic);
+        return known != null ? known : Destination.ofPath(channelName(), topic);
     }
 
     private void onMessage(Message<JsonNode> message) {
@@ -226,12 +236,8 @@ public abstract class ChannelBase {
         UUID topicId = header.to().id();
         if (topicId == null) return;
 
-        List<BiConsumer<Header, JsonNode>> handlers;
-        synchronized (tableLock) {
-            List<BiConsumer<Header, JsonNode>> registered = topicHandlers.get(topicId);
-            if (registered == null || registered.isEmpty()) return;
-            handlers = List.copyOf(registered);
-        }
+        List<BiConsumer<Header, JsonNode>> handlers = topicHandlers.get(topicId);
+        if (handlers == null) return;
 
         // Publish the request being handled so a dispatch made from inside the handler correlates to it
         // automatically. Restored afterwards rather than cleared, so nested handling does not lose an

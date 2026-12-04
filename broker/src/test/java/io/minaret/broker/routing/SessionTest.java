@@ -349,8 +349,8 @@ class SessionTest {
     private static List<Uuid> subscribers(TestBus bus, UUID topicId) {
         List<Uuid> routes = new java.util.ArrayList<>();
         ChannelRegistry.Topic topic = bus.channels.topic(Uuid.of(topicId));
-        for (ChannelRegistry.SubscriptionNode node = topic.head(); node != null; node = node.next())
-            if (!node.unlinked()) routes.add(node.route.id);
+        for (ChannelRegistry.SubscriptionNode node = topic.head; node != null; node = node.next)
+            if (!node.unlinked) routes.add(node.route.id);
         return routes;
     }
 

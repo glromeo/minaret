@@ -25,7 +25,6 @@ import io.netty.handler.timeout.IdleStateHandler;
 import io.netty.util.ReferenceCountUtil;
 import jakarta.inject.Singleton;
 
-import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -87,9 +86,7 @@ final class WebSocketUpgrade extends ChannelInboundHandlerAdapter {
         }
 
         ChannelPipeline pipeline = ctx.pipeline();
-        List<String> names = pipeline.names();
-        for (int i = names.indexOf(NAME) + 1; i < names.size(); i++)
-            if (pipeline.get(names.get(i)) != null) pipeline.remove(names.get(i));
+        while (pipeline.last() != this) pipeline.removeLast();
         if (pipeline.get(ChannelPipelineCustomizer.HANDLER_IDLE_STATE) != null) pipeline.remove(ChannelPipelineCustomizer.HANDLER_IDLE_STATE);
 
         WebSocketServerProtocolConfig config = WebSocketServerProtocolConfig.newBuilder()

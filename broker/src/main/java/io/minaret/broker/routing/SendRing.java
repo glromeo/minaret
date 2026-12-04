@@ -91,9 +91,15 @@ final class SendRing {
         schedule();
     }
 
-    /** Re-arms the drain. Also called from Session on writability changes and on teardown. */
+    /**
+     * Re-arms the drain. Also called from Session on writability changes and on teardown.
+     *
+     * Reads before it CASes: during a fanout every producer lands here while the drain is already
+     * pending, and a plain read keeps the flag's cache line shared instead of bouncing it between
+     * cores on a failing CAS.
+     */
     void schedule() {
-        if (scheduled.compareAndSet(false, true)) channel.eventLoop().execute(drain);
+        if (!scheduled.get() && scheduled.compareAndSet(false, true)) channel.eventLoop().execute(drain);
     }
 
     /** Always runs on the channel's event loop, submitted only by schedule. */

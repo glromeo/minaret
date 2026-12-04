@@ -14,8 +14,11 @@ import java.net.http.HttpClient;
 import java.net.http.WebSocket;
 import java.security.cert.X509Certificate;
 import java.time.Duration;
+import java.util.Queue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * The real {@link Connection}, over the JDK's own WebSocket client — no Netty, no dependency.
@@ -25,9 +28,9 @@ import java.util.concurrent.CompletionStage;
  * - Text arrives as CharSequence fragments with a last flag, so this stitches them itself. There is
  *   still no relay path and no pooling, since
  *   a client is always its body's actual consumer.
- * - sendText must not be called again until the previous send's future completes. Sends are therefore
- *   chained through one future rather than issued concurrently — without it, two threads publishing at
- *   once is an IllegalStateException from the JDK rather than a race in this code.
+ * - sendText must not be called again until the previous send's future completes. Sends therefore
+ *   queue in outbox and drain one at a time. Without that, two threads publishing at once is an
+ *   IllegalStateException from the JDK rather than a race in this code.
  */
 public final class WebSocketConnection implements Connection {
 
@@ -37,16 +40,24 @@ public final class WebSocketConnection implements Connection {
     private final HttpClient httpClient;
     private final Emitter<WireFrame> onFrame = new Emitter<>();
     private final Emitter<Integer> onDisconnected = new Emitter<>();
-    private final Object sendLock = new Object();
 
     private volatile ConnectionState state = ConnectionState.CLOSED;
     private volatile WebSocket socket;
 
+    /** Frames waiting for the send in flight to complete, in send order. */
+    private final Queue<PendingSend> outbox = new ConcurrentLinkedQueue<>();
+
     /**
-     * The tail of the send chain. Guarded by sendLock, which is held only long enough to append — never
-     * across the send itself.
+     * Drain ownership: drainOutbox's loop runs on whichever thread raises it from zero, and every
+     * other caller only increments it, so the loop goes round again instead of a second one starting.
      */
-    private CompletableFuture<Void> sendChain = CompletableFuture.completedFuture(null);
+    private final AtomicInteger drainRequests = new AtomicInteger();
+
+    /** Whether a sendText is outstanding. Set by the drain loop, cleared by that send's completion. */
+    private volatile boolean sending;
+
+    private record PendingSend(WebSocket socket, String frame, CompletableFuture<Void> done) {
+    }
 
     public WebSocketConnection(URI uri, HttpClient httpClient) {
         this.uri = uri;
@@ -133,19 +144,40 @@ public final class WebSocketConnection implements Connection {
         if (active == null || state != ConnectionState.OPEN)
             return CompletableFuture.failedFuture(new IllegalStateException("Connection is not open."));
 
-        String frame = Wire.writeHeaderAndBody(header, body);
+        PendingSend pending = new PendingSend(active, Wire.writeHeaderAndBody(header, body), new CompletableFuture<>());
+        outbox.add(pending);
+        drainOutbox();
+        return pending.done();
+    }
 
-        synchronized (sendLock) {
-            // Appended to the chain whether or not the previous send failed, so one failure does not
-            // wedge every later send behind it.
-            CompletableFuture<Void> next = sendChain
-                    .handle((ignored, failure) -> null)
-                    .thenCompose(ignored -> active.sendText(frame, true))
-                    .thenApply(ignored -> null);
+    /**
+     * Starts the next queued send unless one is in flight. A failed send completes its own future and
+     * the queue carries on, so one failure does not wedge every later send behind it.
+     *
+     * A loop, never a recursion. A send's completion calls back in here, and the JDK may complete a
+     * sendText inline, inside the call that started it. A callback starting the next send itself would
+     * then nest one stack frame per queued frame. Here it only bumps drainRequests, and the loop
+     * already running picks the next frame up.
+     */
+    private void drainOutbox() {
+        if (drainRequests.getAndIncrement() != 0) return;
 
-            sendChain = next;
-            return next;
-        }
+        int requests = 1;
+        do {
+            if (!sending) {
+                PendingSend next = outbox.poll();
+                if (next != null) {
+                    sending = true;
+                    next.socket().sendText(next.frame(), true).whenComplete((ignored, failure) -> {
+                        sending = false;
+                        drainOutbox();
+                        if (failure == null) next.done().complete(null);
+                        else next.done().completeExceptionally(failure);
+                    });
+                }
+            }
+            requests = drainRequests.addAndGet(-requests);
+        } while (requests != 0);
     }
 
     @Override
@@ -174,11 +206,17 @@ public final class WebSocketConnection implements Connection {
 
         @Override
         public CompletionStage<?> onText(WebSocket webSocket, CharSequence data, boolean last) {
-            pending.append(data);
-
-            if (last) {
-                String raw = pending.toString();
-                pending.setLength(0);
+            if (!last) {
+                pending.append(data);
+            } else {
+                // Almost every message arrives whole: take it as is rather than through the buffer.
+                String raw;
+                if (pending.length() == 0) {
+                    raw = data.toString();
+                } else {
+                    raw = pending.append(data).toString();
+                    pending.setLength(0);
+                }
 
                 WireFrame.Parsed parsed = Wire.parseHeader(raw);
                 if (parsed.isOk()) onFrame.emit(parsed.frame());

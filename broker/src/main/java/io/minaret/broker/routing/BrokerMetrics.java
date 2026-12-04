@@ -53,8 +53,12 @@ public final class BrokerMetrics {
         registry.gauge("broker.connections.active", active);
     }
 
-    public void routed() {
-        routed.increment();
+    /**
+     * Frames handed to a recipient's send queue: one per forward, dispatch and notify, and one per
+     * subscriber reached by a publish. Broker-addressed frames and drops are not routing.
+     */
+    public void routed(int frames) {
+        if (frames > 0) routed.increment(frames);
     }
 
     public void dropped(Drop reason) {

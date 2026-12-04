@@ -48,6 +48,9 @@ public final class Frame {
     private int bodyLength;
 
     private int extrasStart, extrasEnd;
+
+    /** readDecimal's result. */
+    private long number;
     private int bodyStart, bodyEnd;
 
     /**
@@ -269,58 +272,18 @@ public final class Frame {
     private String readTime(int start, int end) {
         time = 0;
         if (start == end) return null;
-
-        // One optional sign, at least one digit, no overflow.
-        boolean negative = false;
-        int i = start;
-        byte first = buf.getByte(i);
-        if (first == '-' || first == '+') {
-            negative = first == '-';
-            i++;
-        }
-        if (i == end) return "malformed time";
-
-        long value = 0;
-        for (; i < end; i++) {
-            int digit = buf.getByte(i) - '0';
-            if (digit < 0 || digit > 9) return "malformed time";
-            if (value < (Long.MIN_VALUE + digit) / 10) return "malformed time";
-            value = value * 10 - digit;
-        }
-
-        if (!negative) {
-            if (value == Long.MIN_VALUE) return "malformed time";
-            value = -value;
-        }
-
-        time = value;
+        if (!readDecimal(start, end, true, Long.MIN_VALUE, Long.MAX_VALUE)) return "malformed time";
+        time = number;
         return null;
     }
 
+    /** Negative TTLs parse: Policy honors them as already expired. */
     private String readTtl(int start, int end) {
         hasTtl = false;
         if (start == end) return null;
-
-        // Negative TTLs parse: Policy honors them as already expired.
-        boolean negative = false;
-        int i = start;
-        byte first = buf.getByte(i);
-        if (first == '-' || first == '+') {
-            negative = first == '-';
-            i++;
-        }
-        if (i == end) return "malformed ttl";
-
-        long value = 0;
-        for (; i < end; i++) {
-            int digit = buf.getByte(i) - '0';
-            if (digit < 0 || digit > 9) return "malformed ttl";
-            value = value * 10 + digit;
-            if (value > (negative ? -(long) Integer.MIN_VALUE : Integer.MAX_VALUE)) return "malformed ttl";
-        }
-
+        if (!readDecimal(start, end, true, Integer.MIN_VALUE, Integer.MAX_VALUE)) return "malformed ttl";
         hasTtl = true;
-        ttl = (int) (negative ? -value : value);
+        ttl = (int) number;
         return null;
     }
 
@@ -336,23 +299,46 @@ public final class Frame {
 
     private String readBodyLength(int start, int end) {
         if (start == end) return null;
-
-        // NumberStyles.None: digits only, no sign.
-        long value = 0;
-        for (int i = start; i < end; i++) {
-            int digit = buf.getByte(i) - '0';
-            if (digit < 0 || digit > 9) return "malformed body length";
-            value = value * 10 + digit;
-            if (value > Integer.MAX_VALUE) return "malformed body length";
-        }
+        if (!readDecimal(start, end, false, 0, Integer.MAX_VALUE)) return "malformed body length";
 
         // Rejected on the header as well as capped at the aggregator, so an oversized frame is
         // dropped for its declared size.
-        if (value > Wire.MAX_BODY_BYTES) return "body length exceeds the maximum frame size";
+        if (number > Wire.MAX_BODY_BYTES) return "body length exceeds the maximum frame size";
 
         hasBodyLength = true;
-        bodyLength = (int) value;
+        bodyLength = (int) number;
         return null;
+    }
+
+    /**
+     * Parses [start, end) as a decimal in [min, max] into number. False for no digits, a non-digit, a
+     * sign where signed is false, or a value out of range.
+     *
+     * Accumulates negatively, as Long.parseLong does, so the bound check never overflows and
+     * Long.MIN_VALUE parses.
+     */
+    private boolean readDecimal(int start, int end, boolean signed, long min, long max) {
+        int i = start;
+        boolean negative = false;
+        if (signed) {
+            byte first = buf.getByte(i);
+            if (first == '-' || first == '+') {
+                negative = first == '-';
+                i++;
+            }
+        }
+        if (i == end) return false;
+
+        long limit = negative ? min : -max;
+        long value = 0;
+        for (; i < end; i++) {
+            int digit = buf.getByte(i) - '0';
+            if (digit < 0 || digit > 9 || value < (limit + digit) / 10) return false;
+            value = value * 10 - digit;
+        }
+
+        number = negative ? value : -value;
+        return true;
     }
 
 }

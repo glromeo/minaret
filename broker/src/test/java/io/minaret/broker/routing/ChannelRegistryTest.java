@@ -47,8 +47,8 @@ class ChannelRegistryTest {
         List<Uuid> routes = new ArrayList<>();
         ChannelRegistry.Topic topic = channels.topic(topicId);
         if (topic == null) return routes;
-        for (SubscriptionNode node = topic.head(); node != null; node = node.next())
-            if (!node.unlinked()) routes.add(node.route.id);
+        for (SubscriptionNode node = topic.head; node != null; node = node.next)
+            if (!node.unlinked) routes.add(node.route.id);
         return routes;
     }
 
@@ -231,14 +231,14 @@ class ChannelRegistryTest {
             topicId = channels.subscribe(provider, "LAYER_1", "echo", id);
         }
 
-        SubscriptionNode parked = channels.topic(topicId).head();
+        SubscriptionNode parked = channels.topic(topicId).head;
         Uuid victim = subscribers.get(1); // pushed at the head, so index 1 is second from the tail
         unlinker.unlink(channels, topicId, victim);
 
         List<Uuid> seen = new ArrayList<>();
         seen.add(parked.route.id);
-        for (SubscriptionNode node = parked.next(); node != null; node = node.next())
-            if (!node.unlinked()) seen.add(node.route.id);
+        for (SubscriptionNode node = parked.next; node != null; node = node.next)
+            if (!node.unlinked) seen.add(node.route.id);
 
         assertFalse(seen.contains(victim));
         assertEquals(4, seen.size());

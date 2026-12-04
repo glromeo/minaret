@@ -231,7 +231,6 @@ public final class Session extends ChannelInboundHandlerAdapter {
         }
 
         metrics.dispatchDuration(System.nanoTime() - started);
-        metrics.routed();
     }
 
     // ---------------------------------------------------------------- dispatch
@@ -289,6 +288,7 @@ public final class Session extends ChannelInboundHandlerAdapter {
         }
 
         destination.send(relay(frame.to()));
+        metrics.routed(1);
     }
 
     /**
@@ -330,6 +330,7 @@ public final class Session extends ChannelInboundHandlerAdapter {
 
         ackResolvedName(topic);
         destination.send(relay(topic.id));
+        metrics.routed(1);
     }
 
     /** A provider notification to the one client ReplyTo names. Nothing awaits it and no ack answers it. */
@@ -361,6 +362,7 @@ public final class Session extends ChannelInboundHandlerAdapter {
 
         ackResolvedName(topic);
         destination.send(relay(topic.id));
+        metrics.routed(1);
     }
 
     /**
@@ -384,18 +386,19 @@ public final class Session extends ChannelInboundHandlerAdapter {
 
         ackResolvedName(topic);
 
+        int delivered = 0;
         ByteBuf rendered = relay(topic.id);
         try {
-            for (SubscriptionNode node = topic.head(); node != null; node = node.next()) {
-                if (node.unlinked()) continue;
-                Session subscriber = node.route.session;
+            for (SubscriptionNode node = topic.head; node != null; node = node.next) {
+                Session subscriber = node.unlinked ? null : node.route.session;
                 if (subscriber == null) continue;
                 subscriber.send(rendered.retainedDuplicate());
-                metrics.routed();
+                delivered++;
             }
         } finally {
             rendered.release();
         }
+        metrics.routed(delivered);
 
         sendToSelf(senderId, Verbs.PUBLISHED, BrokerAck.OK, frame.replyTo());
     }

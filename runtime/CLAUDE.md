@@ -69,8 +69,8 @@ publish), `ChannelBase.callOnTopic` (data-plane request/reply) and `Router.sendS
 - **`ChannelBase`'s two are tables, not listeners.** `pendingAcks` (correlation id → expected ack
   type + future) and `pendingCalls` (correlation id → future) are resolved by the handle's one
   `onMessage` subscription, so matching a frame is one map lookup however many are outstanding. A
-  handler armed per request was O(outstanding) per frame and copied `Emitter`'s
-  `CopyOnWriteArrayList` twice per request. That is quadratic for a provider publishing faster than
+  handler armed per request was O(outstanding) per frame and copied `Emitter`'s handler array twice
+  per request. That is quadratic for a provider publishing faster than
   its acks return: it made the benchmark's publisher the bottleneck at a few thousand publishes in
   flight. `ChannelBaseTest` pins the matching rules and an open-loop burst. `Router.sendSubscribe` still arms a handler, since subscribes are rare. Collapsing all
   three into one `awaitReply` primitive is in `TODO.md`.
@@ -89,9 +89,11 @@ publish), `ChannelBase.callOnTopic` (data-plane request/reply) and `Router.sendS
 ## Layer 1 — the channel handles
 
 - **Handlers are keyed by TopicId, not by `Header.type`.** `type` is the verb and is identical for
-  every topic. Callers still work in *names*: `topicIds` maps name → id as the broker reveals it, and
-  `pendingByName` parks handlers registered before their id is known. That matters because `subscribe`
-  deliberately arms its handler *before* sending its request.
+  every topic. Callers still work in *names*: `topicDestinations` maps name → id as the broker reveals
+  it, and `pendingByName` parks handlers registered before their id is known. That matters because
+  `subscribe` deliberately arms its handler *before* sending its request. The two tables read per
+  frame and per send are read without a lock (immutable handler lists, replaced whole on the rare
+  write).
 - **The handle is the channel context, and it travels.** `destinationFor` answers the cached id or the
   `/channel/topic` self-resolving path. The channel half comes from `channelName()`, which each
   subclass answers with the channel it claimed or resolved. The sender always knows its channel, so it
@@ -160,13 +162,16 @@ exist on **both** handles: `proxy` is always "what I send", `bind` always "what 
   body's consumer. The exception is `wire/Gzip`, which pools Deflaters/Inflaters: built per message,
   each one goes through the JDK Cleaner's single global lock, and 2000 Routers in one process
   serialized on it.
-- **Sends are chained through one future.** `WebSocket.sendText` must not be called again before the
-  previous send completes. Without the chain, two threads publishing at once is an
-  `IllegalStateException` from the JDK.
+- **Sends queue in an outbox drained one at a time.** `WebSocket.sendText` must not be called again
+  before the previous send completes; otherwise two threads publishing at once is an
+  `IllegalStateException` ("Send pending") from the JDK. The drain is a loop, never a recursion: the JDK
+  may complete a send inline, and a completion that started the next send itself would nest a frame
+  per queued message. `broker`'s `e2e/RuntimeTransportTest` is the only test that runs it.
 - **A `WebSocketConnection` does not hold one socket for life.** Each connect builds a fresh socket,
   which is what makes reconnecting work.
-- **`Emitter` iterates a copy-on-write snapshot**, because a handler may remove itself from inside
-  the emit that invoked it (`Router.sendSubscribe` does). That makes add and remove copy the list,
+- **`Emitter` iterates an immutable array snapshot**, because a handler may remove itself from inside
+  the emit that invoked it (`Router.sendSubscribe` does), and emit then allocates nothing. That makes
+  add and remove copy the array,
   which is right for long-lived subscribers and wrong for per-request correlation, hence
   `ChannelBase`'s tables.
 - **`WebSocketConnection.trustingLocalhostClient()` disables certificate validation** so a local dev

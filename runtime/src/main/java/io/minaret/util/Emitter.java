@@ -1,31 +1,45 @@
 package io.minaret.util;
 
-import java.util.List;
-import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.Arrays;
 import java.util.function.Consumer;
 
 /**
  * A multicast callback list.
  *
- * Backed by a copy-on-write list so emit iterates a snapshot. That is not a general concurrency
- * nicety: every request/ack helper in this runtime removes its own correlator from inside the emit
- * that resolved it, so an emit that iterated the live list would hit a concurrent modification on the
- * ordinary path rather than the exotic one.
+ * emit iterates a snapshot: the handlers live in an immutable array, replaced whole on add and
+ * remove. Router's event subscriptions remove their own handler from inside the emit that resolved
+ * them, so an emit iterating a live list would trip over that on the ordinary path. Every inbound
+ * frame is emitted twice (Connection.onFrame, then Router.handleMessage), so emit reads one volatile
+ * array and allocates nothing, where a copy-on-write list's iterator is an object per emit.
  */
 public final class Emitter<T> {
 
-    private final List<Consumer<T>> handlers = new CopyOnWriteArrayList<>();
+    private static final Consumer<?>[] NONE = new Consumer<?>[0];
 
-    public void add(Consumer<T> handler) {
-        handlers.add(handler);
+    @SuppressWarnings("unchecked")
+    private volatile Consumer<T>[] handlers = (Consumer<T>[]) NONE;
+
+    public synchronized void add(Consumer<T> handler) {
+        Consumer<T>[] current = handlers;
+        Consumer<T>[] next = Arrays.copyOf(current, current.length + 1);
+        next[current.length] = handler;
+        handlers = next;
     }
 
-    public void remove(Consumer<T> handler) {
-        handlers.remove(handler);
+    /** Removes the first registration of handler, if any. */
+    public synchronized void remove(Consumer<T> handler) {
+        Consumer<T>[] current = handlers;
+        for (int i = 0; i < current.length; i++)
+            if (current[i].equals(handler)) {
+                Consumer<T>[] next = Arrays.copyOf(current, current.length - 1);
+                System.arraycopy(current, i + 1, next, i, current.length - i - 1);
+                handlers = next;
+                return;
+            }
     }
 
     public boolean isEmpty() {
-        return handlers.isEmpty();
+        return handlers.length == 0;
     }
 
     /**

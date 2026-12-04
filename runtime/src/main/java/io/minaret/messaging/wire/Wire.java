@@ -52,11 +52,6 @@ public final class Wire {
      */
     private static final char PATH_SEPARATOR = '/';
 
-    /**
-     * to, type, time, ttl, from, replyTo, and the tail holding enc/bodyLength/extras together.
-     */
-    private static final int SPLIT_FIELDS = 7;
-
     private static final Base64.Encoder BASE64URL = Base64.getUrlEncoder().withoutPadding();
     private static final Base64.Decoder BASE64URL_DECODER = Base64.getUrlDecoder();
 
@@ -72,67 +67,64 @@ public final class Wire {
      * never fatal, and untrusted input should not cost an exception.
      */
     public static WireFrame.Parsed parseHeader(String raw) {
-        int separator = raw.indexOf(BODY_SEPARATOR);
-        if (separator < 0) return WireFrame.Parsed.failed("missing body separator");
+        int headEnd = raw.indexOf(BODY_SEPARATOR);
+        if (headEnd < 0) return WireFrame.Parsed.failed("missing body separator");
 
-        String head = raw.substring(0, separator);
-        String body = raw.substring(separator + 1);
-
-        return parseHeaderFields(head, body);
-    }
-
-    private static WireFrame.Parsed parseHeaderFields(String head, String body) {
-        if (!head.startsWith(TAG) || head.length() < TAG.length() + 1 || head.charAt(TAG.length()) != FIELD_SEPARATOR)
+        if (headEnd < TAG.length() + 1 || !raw.startsWith(TAG) || raw.charAt(TAG.length()) != FIELD_SEPARATOR)
             return WireFrame.Parsed.failed("unknown frame tag");
 
-        // Every field but the last must be separator-terminated; the trailing one runs to the end of the
-        // header, and anything past it is a field a later version added. A limit of SPLIT_FIELDS is what
-        // leaves enc/bodyLength/extras together in the final element, to be peeled off one at a time
-        // below — which is how a frame from an older sender that never stamped bodyLength still parses.
-        String[] fields = head.substring(TAG.length() + 1).split("\\|", SPLIT_FIELDS);
-        if (fields.length < SPLIT_FIELDS) return WireFrame.Parsed.failed("truncated header");
+        // Six separators bound to, type, time, ttl, from and replyTo. The seventh range runs to the
+        // body separator and holds enc, bodyLength and extras, peeled off one at a time below, which
+        // is how a frame from an older sender that never stamped bodyLength still parses.
+        int toStart = TAG.length() + 1;
+        int typeStart = fieldAfter(raw, toStart, headEnd);
+        int timeStart = fieldAfter(raw, typeStart, headEnd);
+        int ttlStart = fieldAfter(raw, timeStart, headEnd);
+        int fromStart = fieldAfter(raw, ttlStart, headEnd);
+        int replyToStart = fieldAfter(raw, fromStart, headEnd);
+        int tailStart = fieldAfter(raw, replyToStart, headEnd);
+        if (tailStart < 0) return WireFrame.Parsed.failed("truncated header");
 
-        String type = fields[1];
-        if (type.isEmpty()) return WireFrame.Parsed.failed("empty type");
-
-        Destination to;
-        try {
-            to = readDestination(fields[0]);
-        } catch (MalformedField e) {
-            return WireFrame.Parsed.failed(e.getMessage());
-        }
-
-        long time;
-        Integer ttl;
-        UUID from;
-        UUID replyTo;
-        BodyEncoding encoding;
-        Integer bodyLength = null;
-        String extras = "";
+        if (timeStart - 1 == typeStart) return WireFrame.Parsed.failed("empty type");
 
         try {
-            time = readTime(fields[2]);
-            ttl = readTtl(fields[3]);
-            from = readGuid(fields[4]);
-            replyTo = readGuid(fields[5]);
+            Destination to = readDestination(raw, toStart, typeStart - 1);
+            long time = readTime(raw, timeStart, ttlStart - 1);
+            Integer ttl = readTtl(raw, ttlStart, fromStart - 1);
+            UUID from = readGuid(raw, fromStart, replyToStart - 1);
+            UUID replyTo = readGuid(raw, replyToStart, tailStart - 1);
 
-            String tail = fields[6];
-            int encodingEnd = tail.indexOf(FIELD_SEPARATOR);
-            encoding = readEncoding(encodingEnd < 0 ? tail : tail.substring(0, encodingEnd));
+            int encodingEnd = indexOf(raw, FIELD_SEPARATOR, tailStart, headEnd);
+            BodyEncoding encoding = readEncoding(raw, tailStart, encodingEnd < 0 ? headEnd : encodingEnd);
 
+            Integer bodyLength = null;
+            String extras = "";
             if (encodingEnd >= 0) {
-                tail = tail.substring(encodingEnd + 1);
-                int bodyLengthEnd = tail.indexOf(FIELD_SEPARATOR);
-                bodyLength = readBodyLength(bodyLengthEnd < 0 ? tail : tail.substring(0, bodyLengthEnd));
-
-                if (bodyLengthEnd >= 0) extras = tail.substring(bodyLengthEnd + 1);
+                int lengthEnd = indexOf(raw, FIELD_SEPARATOR, encodingEnd + 1, headEnd);
+                bodyLength = readBodyLength(raw, encodingEnd + 1, lengthEnd < 0 ? headEnd : lengthEnd);
+                if (lengthEnd >= 0) extras = raw.substring(lengthEnd + 1, headEnd);
             }
+
+            String type = raw.substring(typeStart, timeStart - 1);
+            Header header = new Header(from, to, type, replyTo, time, ttl, encoding, bodyLength, extras);
+            return WireFrame.Parsed.ok(new WireFrame(header, raw.substring(headEnd + 1)));
         } catch (MalformedField e) {
             return WireFrame.Parsed.failed(e.getMessage());
         }
+    }
 
-        Header header = new Header(from, to, type, replyTo, time, ttl, encoding, bodyLength, extras);
-        return WireFrame.Parsed.ok(new WireFrame(header, body));
+    /** The start of the field after the one at start, or -1 when no separator precedes end. */
+    private static int fieldAfter(String raw, int start, int end) {
+        if (start < 0) return -1;
+        int at = indexOf(raw, FIELD_SEPARATOR, start, end);
+        return at < 0 ? -1 : at + 1;
+    }
+
+    /** String.indexOf bounded to [from, end), so a search for a header field never runs into the body. */
+    private static int indexOf(String raw, char c, int from, int end) {
+        for (int i = from; i < end; i++)
+            if (raw.charAt(i) == c) return i;
+        return -1;
     }
 
     /**
@@ -246,9 +238,9 @@ public final class Wire {
         out.append(FIELD_SEPARATOR);
         if (header.ttl() != null) out.append(header.ttl().intValue());
         out.append(FIELD_SEPARATOR);
-        if (header.from() != null) out.append(Guids.encode(header.from()));
+        if (header.from() != null) Guids.appendTo(out, header.from());
         out.append(FIELD_SEPARATOR);
-        if (header.replyTo() != null) out.append(Guids.encode(header.replyTo()));
+        if (header.replyTo() != null) Guids.appendTo(out, header.replyTo());
         out.append(FIELD_SEPARATOR);
         if (header.encoding() == BodyEncoding.GZIP) out.append(GZIP_TOKEN);
         out.append(FIELD_SEPARATOR);
@@ -299,7 +291,7 @@ public final class Wire {
             return;
         }
 
-        if (value.id() != null) out.append(Guids.encode(value.id()));
+        if (value.id() != null) Guids.appendTo(out, value.id());
     }
 
     /**
@@ -310,66 +302,64 @@ public final class Wire {
      * the split is the first one after the leading marker and any '/' in the remainder belongs to the
      * topic name — which keeps a later /channel/topic/sub form parseable by this same rule.
      */
-    private static Destination readDestination(String segment) throws MalformedField {
-        if (segment.isEmpty()) return Destination.EMPTY;
+    private static Destination readDestination(String raw, int start, int end) throws MalformedField {
+        if (start == end) return Destination.EMPTY;
 
-        if (segment.charAt(0) == PATH_SEPARATOR) {
-            String rest = segment.substring(1);
-            int split = rest.indexOf(PATH_SEPARATOR);
-
-            if (split <= 0 || split == rest.length() - 1)
+        if (raw.charAt(start) == PATH_SEPARATOR) {
+            int split = indexOf(raw, PATH_SEPARATOR, start + 1, end);
+            if (split <= start + 1 || split == end - 1)
                 throw new MalformedField("destination path must be /channel/topic");
 
-            return Destination.ofPath(rest.substring(0, split), rest.substring(split + 1));
+            return Destination.ofPath(raw.substring(start + 1, split), raw.substring(split + 1, end));
         }
 
-        return Destination.ofId(readGuid(segment));
+        return Destination.ofId(readGuid(raw, start, end));
     }
 
-    private static UUID readGuid(String segment) throws MalformedField {
-        if (segment.isEmpty()) return null;
+    private static UUID readGuid(String raw, int start, int end) throws MalformedField {
+        if (start == end) return null;
 
-        UUID value = Guids.decode(segment);
+        UUID value = Guids.decode(raw, start, end);
         if (value == null) throw new MalformedField("malformed guid");
 
         return value;
     }
 
-    private static long readTime(String segment) throws MalformedField {
-        if (segment.isEmpty()) return 0;
+    private static long readTime(String raw, int start, int end) throws MalformedField {
+        if (start == end) return 0;
         try {
-            return Long.parseLong(segment);
+            return Long.parseLong(raw, start, end, 10);
         } catch (NumberFormatException e) {
             throw new MalformedField("malformed time");
         }
     }
 
-    private static Integer readTtl(String segment) throws MalformedField {
-        if (segment.isEmpty()) return null;
+    private static Integer readTtl(String raw, int start, int end) throws MalformedField {
+        if (start == end) return null;
         try {
             // Negative TTLs parse: BrokerPolicy honors them as already-expired.
-            return Integer.valueOf(segment);
+            return Integer.parseInt(raw, start, end, 10);
         } catch (NumberFormatException e) {
             throw new MalformedField("malformed ttl");
         }
     }
 
-    private static BodyEncoding readEncoding(String segment) throws MalformedField {
-        if (segment.isEmpty()) return BodyEncoding.RAW;
-        if (segment.equals(GZIP_TOKEN)) return BodyEncoding.GZIP;
+    private static BodyEncoding readEncoding(String raw, int start, int end) throws MalformedField {
+        if (start == end) return BodyEncoding.RAW;
+        if (raw.startsWith(GZIP_TOKEN, start) && end - start == GZIP_TOKEN.length()) return BodyEncoding.GZIP;
 
         throw new MalformedField("unknown body encoding");
     }
 
-    private static Integer readBodyLength(String segment) throws MalformedField {
-        if (segment.isEmpty()) return null;
+    private static Integer readBodyLength(String raw, int start, int end) throws MalformedField {
+        if (start == end) return null;
 
         // Unsigned, unlike time and ttl: a sign here is malformed, not a negative length.
-        char first = segment.charAt(0);
+        char first = raw.charAt(start);
         if (first == '-' || first == '+') throw new MalformedField("malformed body length");
 
         try {
-            return Integer.valueOf(segment);
+            return Integer.parseInt(raw, start, end, 10);
         } catch (NumberFormatException e) {
             throw new MalformedField("malformed body length");
         }

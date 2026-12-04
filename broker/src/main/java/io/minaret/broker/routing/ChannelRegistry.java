@@ -345,10 +345,6 @@ public final class ChannelRegistry {
             this.channel = channel;
         }
 
-        SubscriptionNode head() {
-            return head;
-        }
-
     }
 
     /**
@@ -368,14 +364,6 @@ public final class ChannelRegistry {
         SubscriptionNode(Route route, Topic topic) {
             this.route = route;
             this.topic = topic;
-        }
-
-        SubscriptionNode next() {
-            return next;
-        }
-
-        boolean unlinked() {
-            return unlinked;
         }
 
     }
