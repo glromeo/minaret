@@ -15,7 +15,7 @@ gitignored — a fresh clone has no `/monitor/` until someone runs `npm run buil
 
 `npm run dev` proxies `/msgbus` to `wss://localhost:5443`, so the page's WebSocket URL is
 same-origin in dev and production alike and needs no build-time switch. If the socket fails with a
-TLS error, the broker's dev certificate is not trusted — see the root `CLAUDE.md` "Dev certificate".
+TLS error, the broker's dev certificate is not trusted — see the root `README.md` "Dev certificate".
 
 ## Layout
 

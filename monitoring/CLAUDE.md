@@ -1,7 +1,5 @@
 # CLAUDE.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
-
 Preact + Vite + TSX app visualizing live Broker state. An npm project, not in the Maven reactor, so
 `npm run build` is a separate step from `mvn verify` — see root `CLAUDE.md` for how it fits into the
 layout. This file covers only what's local to `monitoring/`.
@@ -16,8 +14,8 @@ npm run typecheck  # tsc -b --noEmit
 ```
 
 Both `dev` and the built page need a live broker (`io.minaret.broker.Application` from the IDE). If
-the socket fails with a TLS error, the dev certificate is not trusted — see root `CLAUDE.md` "Dev
-certificate".
+the socket fails with a TLS error, the dev certificate is not trusted — see the `dev-setup`
+skill.
 
 No test suite or lint script in this subproject.
 
@@ -26,7 +24,7 @@ No test suite or lint script in this subproject.
 - The wire protocol lives in `@messagebus/client` (`javascript/`, a `file:` dependency), not
   here — this app is a *consumer* of the client runtime, the same way an `examples/` module consumes
   `runtime`. Nothing under `src/` may reimplement any part of the protocol; a gap belongs in the
-  package. `src/wire/` used to hold a partial copy and no longer exists.
+  package.
 - `src/graph/` — DOM-free bus state, so it's testable/driveable headlessly against a live Broker
   without a browser.
   - `store.ts` — `clients` signal (`Map<Guid, ClientNode>`, replaced not mutated on write, since a
@@ -203,8 +201,7 @@ No test suite or lint script in this subproject.
   - `sample.ts` — what a new window opens with, exercising both kinds of `types` entry (a shape, and
     aliases for an enum and a tuple) and all three topic shapes.
 - `src/components/BusGraph.tsx` — the SVG canvas: fixed `viewBox` (not viewport-sized) so window
-  resizes never perturb the simulation's coordinate space. The spawn buttons that used to sit in its
-  top-left corner are `CanvasToolbar` now — see above.
+  resizes never perturb the simulation's coordinate space.
 - `src/components/FloatingWindow.tsx` — the window chrome both kinds wear, stateless: it renders the
   geometry it is handed and calls back with a target, because the position belongs to the store's
   row and holding it in two places would diverge. The bodies are what differ — a node's is an iframe
@@ -255,7 +252,6 @@ No test suite or lint script in this subproject.
   - The sidebar's shape follows how many of its two panes are up, not each flag alone: with one, it
     takes the whole height and the seam between them goes; with neither, the sidebar and its splitter
     go too. The dragged height is kept, not reset, so re-showing the log restores the operator's split.
-- `src/app.tsx` / `main.tsx` — connects on mount, feeds `trackBus`, renders `BusGraph`.
 
 ## Signals over hooks
 
