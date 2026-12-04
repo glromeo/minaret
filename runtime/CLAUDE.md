@@ -180,9 +180,11 @@ exist on **both** handles: `proxy` is always "what I send", `bind` always "what 
 
 ## Discovery
 
-**Windows-only, and it says so.** The broker publishes on a named pipe, which the JDK opens as an
-ordinary file. No JNA, no Unix-socket fallback: elsewhere `discover` fails and the caller passes an
-explicit broker URI to `Channels.connect(URI, ClientInfo)`.
+**A named pipe on Windows, a Unix domain socket at `/tmp/{name}` elsewhere**, both opened with plain
+JDK APIs (no JNA), both read to end of stream. `/tmp` rather than `$TMPDIR`, on all three sides: the
+JDK ignores `$TMPDIR` on Linux, and macOS's per-user one plus a `TEST{uuid}` realm overflows its
+104-byte socket path limit. `Channels.connect(URI, ClientInfo)` remains the escape hatch where there is
+no local broker (a container).
 
 **The pipe must be opened `"r"`, not `"rw"`.** The broker creates it outbound-only, so asking for
 write access fails with `FileNotFoundException: … (Access is denied)`. That reads like the broker is

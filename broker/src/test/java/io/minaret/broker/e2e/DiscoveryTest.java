@@ -9,8 +9,6 @@ import io.micronaut.test.support.TestPropertyProvider;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
-import org.junit.jupiter.api.condition.EnabledOnOs;
-import org.junit.jupiter.api.condition.OS;
 
 import java.util.HashMap;
 import java.util.Map;
@@ -19,12 +17,11 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
- * ConnectionInfoPublisher end to end. The Java client's BrokerDiscovery reads the pipe exactly as
- * every real client does. The port comes from the running server, not from configuration.
+ * ConnectionInfoPublisher end to end. The Java client's BrokerDiscovery reads the pipe (Windows) or
+ * socket (elsewhere) exactly as every real client does. The port comes from the running server, not from configuration.
  */
 @MicronautTest
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
-@EnabledOnOs(OS.WINDOWS)
 class DiscoveryTest implements TestPropertyProvider {
 
     @Inject

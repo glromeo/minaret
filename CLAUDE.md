@@ -69,15 +69,15 @@ speaking the `M01` wire protocol. Brand strings that cross the wire (realm pipe 
 ## Realms
 
 A realm is an isolated named partition for discovery, so several independent broker + client setups
-can coexist on one machine (`Default`, `Red`, `Blue`, …). Discovery is a named pipe whose name includes
-the uppercased realm, so a client only finds a broker in the realm it targets.
+can coexist on one machine (`Default`, `Red`, `Blue`, …). Discovery is a named pipe (Windows) or a
+Unix socket in `/tmp` (elsewhere) whose name includes the uppercased realm, so a client only finds a broker in the realm it targets.
 
 - **broker** reads `messagebus.realm` (`application.yml` sets `Default`). Override it with
   `MESSAGEBUS_REALM` (Micronaut's environment mapping) or `-Dmessagebus.realm=Red`.
 - **runtime** reads `MESSAGEBUS_REALM` via `Realm.resolve()`, falling back to `Default`, so clients
   find the `Default` broker with no configuration.
 - **javascript** (Node) reads the same variable, or a `realm` option.
-- One broker per realm: the pipe allows one owner, and a second broker in the realm fails at startup.
+- One broker per realm: the pipe or socket allows one owner, and a second broker in the realm fails at startup.
 
 ## Build and run
 

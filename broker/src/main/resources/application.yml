@@ -9,9 +9,9 @@ micronaut:
       enabled: true
       port: 5443
       key-store:
-        # A locally trusted localhost certificate in broker/ (gitignored); see CLAUDE.md "Dev certificate".
+        # A locally trusted localhost certificate in broker/ (gitignored); see the dev-setup skill.
         path: file:devcert.pfx
-        password: ${MESSAGEBUS_CERT_PASSWORD:messagebus}
+        password: ${MESSAGEBUS_CERT_PASSWORD:changeit}
         type: PKCS12
   router:
     static-resources:

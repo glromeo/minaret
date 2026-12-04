@@ -20,8 +20,9 @@ load-bearing, and arguments that would otherwise be re-litigated.
   **0 bytes/frame** and fails past 16. Serde (`micronaut-serde-jackson`, compile-time `@Serdeable`)
   runs only for control bodies, acks and events.
 - **JDK 17** (no FFM, no virtual threads). Off-heap is Netty's pooled allocator. The one native call,
-  creating the named pipe, goes through JNA (`discovery/ConnectionInfoPublisher`): a server must
-  *create* the pipe, which the JDK cannot. `runtime`'s "no JNA" rule is about *opening* one.
+  creating the Windows named pipe, goes through JNA (`discovery/ConnectionInfoPublisher`): a server
+  must *create* the pipe, which the JDK cannot. `runtime`'s "no JNA" rule is about *opening* one.
+  Elsewhere discovery is a JDK Unix domain socket.
 
 ## The pipeline
 
@@ -326,8 +327,11 @@ instead of a default every downstream party re-derives, possibly differently.
 
 ## Discovery and shutdown
 
+- **A socket file left by a dead broker is reclaimed, a live one is not.** A Unix socket's file
+  outlives a crash, so a failed bind connects to it: accepted means another broker holds the realm
+  (startup fails, as with the pipe), refused means stale (deleted and rebound).
 - **The discovery port comes from the running server** (`ServerStartupEvent`), not from a configured
-  URL. The publisher is a `@Context` bean whose constructor creates the realm's pipe, so a second
+  URL. The publisher is a `@Context` bean whose constructor creates the realm's pipe or socket, so a second
   broker in the same realm fails at startup.
 - **`Broker.closeSockets` (`@PreDestroy`) closes every open `/msgbus` socket.** A WebSocket never
   completes as an HTTP request would, and its pipeline no longer holds the Micronaut handlers that

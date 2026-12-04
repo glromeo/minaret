@@ -10,15 +10,15 @@
  */
 
 export function pipeName() {
-    throw new Error("Named-pipe discovery is not available in a browser.");
+    throw new Error("Discovery is not available in a browser.");
 }
 
 export function pipePath() {
-    throw new Error("Named-pipe discovery is not available in a browser.");
+    throw new Error("Discovery is not available in a browser.");
 }
 
 export function discover() {
-    return Promise.reject(new Error("Named-pipe discovery is not available in a browser; the Broker is same-origin."));
+    return Promise.reject(new Error("Discovery is not available in a browser; the Broker is same-origin."));
 }
 
 /**

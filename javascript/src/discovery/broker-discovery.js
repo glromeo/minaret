@@ -3,8 +3,8 @@ import { parse } from "../utils/json.js";
 import { DEFAULT_REALM, resolveRealm } from "./realm.js";
 
 /**
- * Broker discovery over the realm-scoped named pipe the Broker publishes on, mirroring
- * runtime's BrokerDiscovery. This is the **Node** half of the module; the browser gets
+ * Broker discovery over the realm-scoped endpoint the Broker publishes on (a named pipe on Windows, a
+ * Unix domain socket in /tmp elsewhere), mirroring runtime's BrokerDiscovery. This is the **Node** half of the module; the browser gets
  * broker-discovery.browser.js instead, selected by the `browser` export condition — which is why
  * everything importing this does so through the package's own name rather than a relative path, so
  * the condition actually applies.
@@ -24,15 +24,17 @@ export function pipeName(realm) {
 }
 
 /**
- * The Windows path form of that pipe. Node addresses a named pipe as a filesystem-shaped path.
+ * Where the Broker publishes: the `\\.\pipe\` path of a named pipe on Windows, a Unix domain socket
+ * in /tmp elsewhere. /tmp rather than os.tmpdir(), because the Broker and runtime use /tmp: the JDK
+ * ignores $TMPDIR on Linux, and they must agree character for character.
  */
 export function pipePath(realm) {
-    return `\\\\.\\pipe\\${pipeName(realm)}`;
+    return process.platform === "win32" ? `\\\\.\\pipe\\${pipeName(realm)}` : `/tmp/${pipeName(realm)}`;
 }
 
 /**
- * Connects to the pipe and reads the BrokerConnectionInfo the Broker publishes on it — currently
- * just the port it listens on. The Broker writes the whole document and closes, so the read ends at
+ * Connects to that path (net.connect speaks both) and reads the BrokerConnectionInfo the Broker
+ * publishes on it — currently just the port it listens on. The Broker writes the whole document and closes, so the read ends at
  * `end` rather than at any framing of its own.
  */
 export function discover(realm = resolveRealm(), { signal } = {}) {

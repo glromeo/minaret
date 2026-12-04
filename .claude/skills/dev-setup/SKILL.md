@@ -20,7 +20,7 @@ exist on a clean checkout, and without the explicit path the parent is looked up
 ## Dev certificate
 
 The broker serves `broker/devcert.pfx` (PKCS12, password `MESSAGEBUS_CERT_PASSWORD`, default
-`messagebus`; gitignored). Who needs it trusted:
+`changeit`, which is what mkcert sets; gitignored). Who needs it trusted:
 - browsers (the monitor): the OS store;
 - Node clients: Node ignores the OS store, so set `NODE_EXTRA_CA_CERTS` to the issuing CA's PEM;
 - Java clients: no. `Channels.connect` uses `WebSocketConnection.trustingLocalhostClient()`.
@@ -32,6 +32,3 @@ mkcert -install                                  # trusts mkcert's CA in the OS 
 mkcert -pkcs12 -p12-file broker/devcert.pfx localhost 127.0.0.1 ::1
 # Node: NODE_EXTRA_CA_CERTS="$(mkcert -CAROOT)/rootCA.pem"
 ```
-
-mkcert's PKCS12 password is `changeit`, so either set `MESSAGEBUS_CERT_PASSWORD=changeit` or re-export
-the file with `messagebus`.

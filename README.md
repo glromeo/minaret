@@ -39,15 +39,12 @@ cd monitoring && npm ci && npm run build     # outputs to broker/wwwroot/monitor
 ## Dev certificate
 
 The broker serves `broker/devcert.pfx` (PKCS12). Its password comes from `MESSAGEBUS_CERT_PASSWORD`,
-which defaults to `messagebus`. With [mkcert](https://github.com/FiloSottile/mkcert):
+which defaults to `changeit`, the password mkcert gives it. With [mkcert](https://github.com/FiloSottile/mkcert):
 
 ```
 mkcert -install
 mkcert -pkcs12 -p12-file broker/devcert.pfx localhost 127.0.0.1 ::1
 ```
-
-mkcert sets the password to `changeit`, so either set `MESSAGEBUS_CERT_PASSWORD=changeit` or re-export
-the file with `messagebus`.
 
 Who has to trust the certificate:
 - Browsers (the monitor): trust comes from the OS store, which `mkcert -install` updates.

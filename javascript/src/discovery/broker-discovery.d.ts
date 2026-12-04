@@ -6,13 +6,13 @@ export interface BrokerConnectionInfo {
     port: number;
 }
 
-/** Node only — throws in a browser, where there are no named pipes and none are needed. */
+/** Node only — throws in a browser, where there is nothing to discover. */
 export declare function pipeName(realm: string): string;
 
-/** Node only — the `\\.\pipe\…` path form of the same name. */
+/** Node only — `\\.\pipe\{name}` on Windows, `/tmp/{name}` (a Unix domain socket) elsewhere. */
 export declare function pipePath(realm: string): string;
 
-/** Node only — reads the info the Broker publishes on its realm-scoped pipe. */
+/** Node only — reads the info the Broker publishes on its realm-scoped pipe or socket. */
 export declare function discover(
     realm?: string,
     options?: { signal?: AbortSignal }

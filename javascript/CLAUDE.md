@@ -67,8 +67,8 @@ rather than a transcription.
 - **The in-flight request is a plain variable**, valid only for the *synchronous* part of a handler,
   like Java's `ThreadLocal` (`AsyncLocalStorage` would be Node-only). A handler replying after an
   `await` must pass the header it received.
-- **Discovery splits by environment, via the `browser` export condition.** A browser has no named pipes
-  and needs none, because the broker serves the page: the socket is same-origin by construction.
+- **Discovery splits by environment, via the `browser` export condition.** A browser has no pipes or
+  sockets to open and needs none, because the broker serves the page: the WebSocket is same-origin.
   Discovery is the question only a standalone process asks. Everything importing it does so through
   the package's own name (`@messagebus/client/discovery`) rather than a relative path, which is what
   makes the condition apply; a relative import would bypass it and drag `node:net` into a browser
