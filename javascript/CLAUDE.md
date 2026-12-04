@@ -37,7 +37,8 @@ These are the things a reader might assume are free to differ, and they are not:
 - **Correlation tables.** `ChannelBase`'s `#pendingAcks` and `#pendingCalls` are resolved in
   `#onMessage` by `replyTo`, under Java's rules (type match, origin check for call replies, a matched
   frame still continues to the topic handlers and other subscribers). A listener per request was
-  quadratic here too, and worse per frame, since `Emitter.emit` copies its handler array. Abort
+  quadratic here too: every frame walked one handler per outstanding request, and each add and remove
+  copies `Emitter`'s handler array. Abort
   unwinds through each helper's `finally`, which removes the entry.
 - **Reconnect shape.** `router.reconnect(minDelayMs, maxDelayMs, maxRetries)` arms a policy and a single
   `connect` runs under it, as in Java. `MessageBus.connect`'s `persistent` option calls
@@ -49,16 +50,21 @@ These are the things a reader might assume are free to differ, and they are not:
 Each is a place the two runtimes are *not* line-for-line, so a change on one side needs a thought
 rather than a transcription.
 
-- **The body half of the codec is async; the header half is not.** gzip goes through
-  `DecompressionStream`, the only inflate available without a dependency, and it is stream-shaped.
-  Header parsing stays synchronous, which is the half that carries the broker's read-order rationale.
-  - **Consequence: `Router` handles inbound frames through a FIFO promise chain**, the counterpart of
-    Java's single-thread dispatch executor. Wire order is load-bearing (a `topic.resolved` must be
-    learned before the frame it resolves is dispatched, a replay must reach handlers before the ack
-    that says the picture is complete), and a mixed sync/async path would let a small raw frame
-    overtake a large compressed one that arrived first. Every frame is queued, not just compressed
-    ones, for that reason. User handlers are *invoked* from the chain but never awaited, or a handler
-    awaiting a request of its own would deadlock the queue against its own reply.
+- **A gzipped body is async; everything else is not.** gzip goes through `CompressionStream` /
+  `DecompressionStream`, the only deflate available without a dependency, and they are stream-shaped.
+  So `parseBody`, `tryParseBody` and `prepareBody` answer a value for a raw body and a promise only for
+  a gzipped one. Header parsing is always synchronous.
+  - **Consequence: `Router` queues in both directions, but only behind a promise.** Wire order is
+    load-bearing (a `topic.resolved` must be learned before the frame it resolves is dispatched, a
+    replay must reach handlers before the ack that says the picture is complete), and a mixed
+    sync/async path would let a small raw frame overtake a large compressed one that arrived first.
+    Inbound, `#drainInbound` is the counterpart of Java's single-thread dispatch executor: it runs
+    synchronously through raw frames and suspends only on a gzipped body, with anything arriving
+    meanwhile queued behind it. Outbound, a raw send with nothing ahead of it goes straight to the
+    socket, and a compressed one, with every send after it, waits in `#pendingSend`, so sends leave in
+    call order (Java's `prepareBody` is synchronous, so it never had the problem). User handlers are
+    *invoked* from the drain but never awaited, or a handler awaiting a request of its own would
+    deadlock the queue against its own reply.
   - An earlier copy of this codec (in monitoring's `src/wire/`) rejected gzip bodies outright. That
     was a live bug, not a simplification: the broker gzips at 1024 bytes, and an `event.replay` on a
     broker with a few dozen clients clears that easily.

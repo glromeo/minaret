@@ -25,16 +25,17 @@ export type ParseResult =
 
 export declare function tryParseHeader(raw: string): ParseResult;
 
-/** The decoded body text, or "" when absent or undecodable — never a throw. */
-export declare function parseBody(frame: WireFrame): Promise<string>;
+/** The decoded body text, or "" when absent or undecodable — never a throw. A promise only for a gzipped body. */
+export declare function parseBody(frame: WireFrame): string | Promise<string>;
 
-/** The decoded body parsed as JSON, or undefined when absent or malformed. */
-export declare function tryParseBody<T = unknown>(frame: WireFrame): Promise<T | undefined>;
+/** The decoded body parsed as JSON, or undefined when absent or malformed. A promise only for a gzipped body. */
+export declare function tryParseBody<T = unknown>(frame: WireFrame): T | undefined | Promise<T | undefined>;
 
+/** The header re-stamped with encoding and bodyLength, plus the wire-ready body. A promise only when it compresses. */
 export declare function prepareBody(
     header: Header,
     body: unknown
-): Promise<{ header: Header; body: string }>;
+): { header: Header; body: string } | Promise<{ header: Header; body: string }>;
 
 export declare function writeHeaderAndBody(header: Header, body: string): string;
 

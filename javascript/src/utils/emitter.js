@@ -21,24 +21,32 @@ export class Emitter {
         return this.#handlers.length;
     }
 
+    /**
+     * add and remove replace the array rather than change it, so an emit already walking the old one
+     * is undisturbed and emit needs no copy of its own. That makes add and remove the copying side,
+     * right for long-lived subscribers and wrong for per-request correlation, which is why that lives
+     * in ChannelBase's tables rather than in one handler per request here.
+     */
     add(handler) {
-        this.#handlers.push(handler);
+        this.#handlers = [...this.#handlers, handler];
         return () => this.remove(handler);
     }
 
     remove(handler) {
         const index = this.#handlers.indexOf(handler);
-        if (index >= 0) this.#handlers.splice(index, 1);
+        if (index >= 0) this.#handlers = this.#handlers.toSpliced(index, 1);
     }
 
     /**
-     * Iterates a snapshot, so a handler that unsubscribes itself (or subscribes another) mid-emit
-     * doesn't shift the list out from under the walk, as Router's `on` correlator does. The copy is
-     * per frame, which is why per-request correlation lives in ChannelBase's tables rather than in
-     * one handler per request here.
+     * Walks the handlers as they were when it started, so a handler that unsubscribes itself (or
+     * subscribes another) mid-emit doesn't shift the list out from under the walk, as Router's `on`
+     * correlator does. Every inbound frame is emitted twice (onFrame, then handleMessage), and this
+     * copies nothing.
      */
     emit(...args) {
-        for (const handler of [...this.#handlers]) {
+        const handlers = this.#handlers;
+        for (let i = 0; i < handlers.length; i++) {
+            const handler = handlers[i];
             try {
                 handler(...args);
             } catch (error) {

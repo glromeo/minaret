@@ -50,7 +50,7 @@ export class Router {
     #subscriptions = [];
 
     /**
-     * Inbound frames are handled one at a time, in arrival order, through this chain.
+     * Inbound frames not yet handled, in arrival order, drained by #drainInbound.
      *
      * It exists because decoding a body can be asynchronous — a gzipped one goes through
      * DecompressionStream — while wire order is load-bearing throughout this protocol: a
@@ -58,13 +58,24 @@ export class Router {
      * a handler before the ack saying the picture is complete, a subscribe ack must land before the
      * fanout after it.
      *
-     * Every frame is queued, not just compressed ones, because a mixed sync/async path is exactly
-     * what reorders them: a small raw frame would overtake a large compressed one that arrived first.
+     * Every frame goes through it, not just compressed ones, because a mixed sync/async path is
+     * exactly what reorders them: a small raw frame would overtake a large compressed one that
+     * arrived first. A raw frame arriving with nothing ahead of it is still handled on the spot.
      *
-     * User handlers are invoked from the chain but never awaited, or a handler awaiting a request of
+     * User handlers are invoked from the drain but never awaited, or a handler awaiting a request of
      * its own would deadlock the queue against its own reply.
      */
-    #queue = Promise.resolve();
+    #inbound = [];
+
+    /** Whether #drainInbound is running, possibly suspended on a gzipped body. */
+    #draining = false;
+
+    /**
+     * The last send still waiting behind a compression, or null when none is. A raw send with nothing
+     * ahead of it goes straight to the socket; anything else waits here, so sends leave in call order
+     * although gzip is asynchronous.
+     */
+    #pendingSend = null;
 
     #onFrameBound = frame => this.#onFrame(frame);
 
@@ -240,9 +251,8 @@ export class Router {
     async on(subscription, handler, { signal } = {}) {
         const options = typeof subscription === "string" ? { name: subscription } : subscription;
 
-        const armed = this.#eventHandlers.get(options.name);
-        if (armed) armed.push(handler);
-        else this.#eventHandlers.set(options.name, [handler]);
+        // Replaced rather than pushed onto, so a dispatch walking the old list is not disturbed.
+        this.#eventHandlers.set(options.name, [...(this.#eventHandlers.get(options.name) ?? []), handler]);
 
         this.#subscriptions.push(options);
 
@@ -267,10 +277,26 @@ export class Router {
             time: head.time === 0 ? Date.now() : head.time
         };
 
-        const prepared = await prepareBody(enriched, body);
-        signal?.throwIfAborted();
+        const prepared = prepareBody(enriched, body);
+        if (this.#pendingSend === null && !(prepared instanceof Promise)) {
+            signal?.throwIfAborted();
+            return this.#connection.send(prepared.header, prepared.body);
+        }
 
-        await this.#connection.send(prepared.header, prepared.body);
+        const sent = Promise.all([this.#pendingSend, prepared]).then(([, ready]) => {
+            signal?.throwIfAborted();
+            return this.#connection.send(ready.header, ready.body);
+        });
+
+        // The queue waits on each send's settling, not its success: one failed send must not wedge
+        // every later one behind it.
+        const settled = sent.then(() => {}, () => {});
+        this.#pendingSend = settled;
+        void settled.then(() => {
+            if (this.#pendingSend === settled) this.#pendingSend = null;
+        });
+
+        return sent;
     }
 
     // ── Registration ────────────────────────────────────────────────────────────────────────────
@@ -357,18 +383,40 @@ export class Router {
     // ── Inbound frames ──────────────────────────────────────────────────────────────────────────
 
     #onFrame(frame) {
-        this.#queue = this.#queue
-            .then(() => this.#handleFrame(frame))
-            .catch(error => this.log.warn("Frame handling threw", error));
+        this.#inbound.push(frame);
+        if (!this.#draining) void this.#drainInbound();
     }
 
-    async #handleFrame(frame) {
-        const head = frame.header;
+    /**
+     * Handles queued frames in arrival order. Runs synchronously through raw frames and suspends only
+     * on a gzipped body; a frame arriving meanwhile, or raised re-entrantly by a handler, joins the
+     * queue and is reached by this same loop.
+     */
+    async #drainInbound() {
+        this.#draining = true;
+        try {
+            while (this.#inbound.length > 0) {
+                const frame = this.#inbound.shift();
 
+                // Unlike the Broker, a client is the body's actual consumer, so it is parsed eagerly
+                // here and handed on already decoded.
+                const parsed = tryParseBody(frame);
+                const body = parsed instanceof Promise ? await parsed : parsed;
+
+                try {
+                    this.#handleFrame(frame.header, body);
+                } catch (error) {
+                    this.log.warn("Frame handling threw", error);
+                }
+            }
+        } finally {
+            this.#draining = false;
+        }
+    }
+
+    #handleFrame(head, body) {
         if (head.from === null && head.type === Verbs.ClientRegistered && this.#registration !== null) {
-            const enriched = await tryParseBody(frame);
-            if (enriched !== undefined) this.#registration.resolve(enriched);
-
+            if (body !== undefined) this.#registration.resolve(body);
             return;
         }
 
@@ -376,13 +424,10 @@ export class Router {
         // and "event.replay" for the snapshot — so they go to the name-keyed table instead of
         // handleMessage, whose subscribers would each have to re-parse the body to tell them apart.
         if (head.from === null && (head.type === Verbs.Event || head.type === Verbs.EventReplay)) {
-            await this.#dispatchEvent(frame);
+            this.#dispatchEvent(head, body);
             return;
         }
 
-        // Unlike the Broker, a client is the body's actual consumer, so it is parsed eagerly here
-        // and handed to subscribers already decoded.
-        const body = await tryParseBody(frame);
         if (body === undefined) {
             this.log.warn("Received frame whose body could not be parsed as JSON; dropping");
             return;
@@ -402,8 +447,7 @@ export class Router {
      * occurrence, so a handler's contract is one occurrence at a time however the Broker framed it.
      * Only the origin differs.
      */
-    async #dispatchEvent(frame) {
-        const body = await tryParseBody(frame);
+    #dispatchEvent(head, body) {
         if (body === undefined || typeof body.name !== "string") {
             this.log.warn("Received event frame with no name; dropping");
             return;
@@ -412,11 +456,12 @@ export class Router {
         const handlers = this.#eventHandlers.get(body.name);
         if (handlers === undefined) return;
 
-        const occurrences = frame.header.type === Verbs.EventReplay ? replayOccurrences(body) : [body];
-        const origin = frame.header.type === Verbs.EventReplay ? EventOrigin.Replay : EventOrigin.Live;
+        const occurrences = head.type === Verbs.EventReplay ? replayOccurrences(body) : [body];
+        const origin = head.type === Verbs.EventReplay ? EventOrigin.Replay : EventOrigin.Live;
 
+        // handlers is never mutated, only replaced (see `on`), so it is already a snapshot.
         for (const occurrence of occurrences)
-            for (const handler of [...handlers])
+            for (const handler of handlers)
                 try {
                     handler(occurrence, origin);
                 } catch (error) {

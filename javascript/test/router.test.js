@@ -46,7 +46,7 @@ test("Frames reach handlers in wire order even when a compressed one precedes a 
     bus.handleMessage.add(message => seen.push(message.body.tag));
 
     // The first body clears the compression threshold and so decodes asynchronously; the second
-    // does not. Without the FIFO chain in Router the small one would overtake the large one, and
+    // does not. Without the inbound queue in Router the small one would overtake the large one, and
     // every ordering this protocol relies on — topic.resolved before the frame it resolves, replay
     // before its ack — would be a race.
     const filler = "x".repeat(2048);
@@ -55,6 +55,23 @@ test("Frames reach handlers in wire order even when a compressed one precedes a 
     await settle();
 
     assert.deepEqual(seen, ["compressed", "raw"]);
+});
+
+test("Sends leave in call order even when a compressed body precedes a raw one", async () => {
+    const connection = new FakeConnection();
+    const bus = router(connection);
+    await bus.connect(newClientInfo());
+    const before = connection.sent.length;
+
+    // The mirror of the inbound case: the large body is gzipped through CompressionStream, which is
+    // asynchronous, and the small one is not. A caller that sends A then B must see A leave first.
+    const to = Destination.fromId(newGuid());
+    await Promise.all([
+        bus.sendMessage(header("first", to), { filler: "x".repeat(2048) }),
+        bus.sendMessage(header("second", to), { tag: "raw" })
+    ]);
+
+    assert.deepEqual(connection.sent.slice(before).map(sent => sent.header.type), ["first", "second"]);
 });
 
 test("A replay reaches handlers before `on` resolves, and is marked as state rather than news", async () => {

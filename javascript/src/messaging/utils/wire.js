@@ -25,11 +25,13 @@ import { decodeGuid, encodeGuid, GUID_CHARS } from "./guid.js";
  * Stamping it costs nothing and keeps frames byte-identical to the other implementations', which is
  * what makes them comparable at all.
  *
- * One thing differs from Wire.java, a place a change needs thought rather than transcription: body
- * decoding is async. gzip goes through DecompressionStream, the only inflate available without a
- * dependency, and it is stream-shaped. Header parsing stays synchronous, which is the half that
- * matters: nothing awaits anything to learn where a frame is going. Router's promise chain is what
- * keeps wire order despite the await.
+ * One thing differs from Wire.java, a place a change needs thought rather than transcription: a
+ * gzipped body is async. It goes through CompressionStream/DecompressionStream, the only deflate
+ * available without a dependency, and they are stream-shaped. So the body functions are synchronous
+ * unless they compress or inflate: parseBody, tryParseBody and prepareBody answer a value for a raw
+ * body and a promise for a gzipped one. Router queues only behind a promise, which is what keeps
+ * wire order in both directions without costing a raw frame a microtask. Header parsing is always
+ * synchronous: nothing awaits anything to learn where a frame is going.
  */
 
 export const TAG = "M01";
@@ -73,6 +75,12 @@ const MIN_SEGMENTS = 8;
 
 const ENCODER = new TextEncoder();
 const DECODER = new TextDecoder();
+
+/**
+ * Where a body under the threshold is measured. A UTF-16 unit is at most 3 UTF-8 bytes, so any text
+ * shorter than the threshold fits, and measuring it allocates nothing.
+ */
+const SCRATCH = new Uint8Array(COMPRESSION_THRESHOLD_BYTES * 3);
 
 // ── Parsing ─────────────────────────────────────────────────────────────────────────────────────
 
@@ -126,37 +134,44 @@ export function tryParseHeader(raw) {
 }
 
 /**
- * Decodes an already-parsed frame's body, reversing its encoding.
+ * Decodes an already-parsed frame's body, reversing its encoding: the text itself for a raw body, a
+ * promise of it for a gzipped one.
  *
  * Total by design: an absent or undecodable body yields an empty string rather than throwing into a
  * receive loop.
  */
-export async function parseBody(frame) {
+export function parseBody(frame) {
     const { body } = frame;
-    if (body === "") return "";
-    if (frame.header.encoding !== BodyEncoding.Gzip) return body;
+    if (body === "" || frame.header.encoding !== BodyEncoding.Gzip) return body;
 
+    let compressed;
     try {
-        return DECODER.decode(await gunzip(decodeBase64Url(body)));
+        compressed = decodeBase64Url(body);
     } catch {
-        return "";
+        return Promise.resolve("");
     }
+    return gunzip(compressed).then(bytes => DECODER.decode(bytes), () => "");
 }
 
 /**
- * Decodes the body and parses it as JSON, answering undefined when it is empty or isn't valid JSON.
+ * Decodes the body and parses it as JSON, answering undefined when it is empty or isn't valid JSON:
+ * the value itself for a raw body, a promise of it for a gzipped one.
  *
- * The client's whole read path: Router's frame handler and every channel handler reach it.
+ * The client's whole read path: Router's frame handler reaches it for every frame.
  *
  * undefined as the failure signal is unambiguous because it is not a JSON value — a body of `null`
  * parses to `null`.
  */
-export async function tryParseBody(frame) {
-    const body = await parseBody(frame);
-    if (body === "") return undefined;
+export function tryParseBody(frame) {
+    const body = parseBody(frame);
+    return typeof body === "string" ? parseJson(body) : body.then(parseJson);
+}
+
+function parseJson(text) {
+    if (text === "") return undefined;
 
     try {
-        return JSON.parse(body);
+        return JSON.parse(text);
     } catch {
         return undefined;
     }
@@ -165,26 +180,48 @@ export async function tryParseBody(frame) {
 // ── Serializing ─────────────────────────────────────────────────────────────────────────────────
 
 /**
- * JSON-serializes body and compresses it past the threshold.
+ * JSON-serializes body and compresses it past the threshold: the prepared pair itself for a raw body,
+ * a promise of it for a compressed one.
  *
- * Every send starts here, through Router.sendMessage. Answers the header re-stamped with the
- * encoding *and* bodyLength it produced, so the caller holds one value already agreeing with the
- * body rather than two facts to keep in step.
+ * Every send starts here, through Router.sendMessage, which sends a raw body on the spot and queues
+ * only behind a compression. Answers the header re-stamped with the encoding *and* bodyLength it
+ * produced, so the caller holds one value already agreeing with the body rather than two facts to
+ * keep in step.
  *
  * The author of the encoding decision, so whatever header.encoding carried in is discarded rather
  * than consulted.
  */
-export async function prepareBody(header, body) {
+export function prepareBody(header, body) {
     const json = stringify(body);
-    const bytes = ENCODER.encode(json);
+    const encoded = encodeForWire(json);
 
-    if (bytes.length < COMPRESSION_THRESHOLD_BYTES)
-        return { header: { ...header, encoding: BodyEncoding.Raw, bodyLength: bytes.length }, body: json };
+    if (typeof encoded === "number")
+        return { header: { ...header, encoding: BodyEncoding.Raw, bodyLength: encoded }, body: json };
 
-    // base64url is ASCII, so its char count *is* its byte count on the wire — which is what
-    // bodyLength means for a compressed body.
-    const compressed = encodeBase64Url(await gzip(bytes));
-    return { header: { ...header, encoding: BodyEncoding.Gzip, bodyLength: compressed.length }, body: compressed };
+    return gzipBase64Url(encoded).then(compressed =>
+        ({ header: { ...header, encoding: BodyEncoding.Gzip, bodyLength: compressed.length }, body: compressed }));
+}
+
+/**
+ * text's UTF-8 byte count when it stays under the threshold, or its UTF-8 bytes when it reaches it.
+ *
+ * Under the threshold only the count is stamped, so the text is measured into SCRATCH. At or above
+ * it the bytes are about to be gzipped, asynchronously, so they are a copy of their own. Text of at
+ * least threshold UTF-16 units needs no measuring: every unit is at least one byte.
+ */
+function encodeForWire(text) {
+    if (text.length >= COMPRESSION_THRESHOLD_BYTES) return ENCODER.encode(text);
+
+    const { written } = ENCODER.encodeInto(text, SCRATCH);
+    return written < COMPRESSION_THRESHOLD_BYTES ? written : SCRATCH.slice(0, written);
+}
+
+/**
+ * The wire form of a compressed body. base64url is ASCII, so its char count *is* its byte count on
+ * the wire, which is what bodyLength means for a compressed body.
+ */
+async function gzipBase64Url(bytes) {
+    return encodeBase64Url(await gzip(bytes));
 }
 
 /**
@@ -210,11 +247,11 @@ export function writeHeaderAndBody(header, body) {
 export async function serializeText(header, body) {
     if (body.includes(BODY_SEPARATOR)) throw new Error("Body must not contain a body separator ('\\0').");
 
-    const bytes = ENCODER.encode(body);
-    if (bytes.length < COMPRESSION_THRESHOLD_BYTES)
-        return writeHeaderAndBody({ ...header, encoding: BodyEncoding.Raw, bodyLength: bytes.length }, body);
+    const encoded = encodeForWire(body);
+    if (typeof encoded === "number")
+        return writeHeaderAndBody({ ...header, encoding: BodyEncoding.Raw, bodyLength: encoded }, body);
 
-    const compressed = encodeBase64Url(await gzip(bytes));
+    const compressed = await gzipBase64Url(encoded);
     return writeHeaderAndBody({ ...header, encoding: BodyEncoding.Gzip, bodyLength: compressed.length }, compressed);
 }
 
@@ -233,21 +270,17 @@ export async function serializeMessage(header, body) {
 function writeHeader(header) {
     validateHeaderFields(header);
 
-    const segments = [
-        TAG,
-        writeDestination(header.to),
-        header.type,
-        header.time === 0 ? "" : String(header.time),
-        header.ttl === null || header.ttl === undefined ? "" : String(header.ttl),
-        writeGuid(header.from),
-        writeGuid(header.replyTo),
-        header.encoding === BodyEncoding.Gzip ? GZIP_TOKEN : "",
-        header.bodyLength === null || header.bodyLength === undefined ? "" : String(header.bodyLength)
-    ];
+    const head = TAG
+        + FIELD_SEPARATOR + writeDestination(header.to)
+        + FIELD_SEPARATOR + header.type
+        + FIELD_SEPARATOR + (header.time === 0 ? "" : header.time)
+        + FIELD_SEPARATOR + (header.ttl ?? "")
+        + FIELD_SEPARATOR + writeGuid(header.from)
+        + FIELD_SEPARATOR + writeGuid(header.replyTo)
+        + FIELD_SEPARATOR + (header.encoding === BodyEncoding.Gzip ? GZIP_TOKEN : "")
+        + FIELD_SEPARATOR + (header.bodyLength ?? "");
 
-    if (header.extras) segments.push(header.extras);
-
-    return segments.join(FIELD_SEPARATOR);
+    return header.extras ? head + FIELD_SEPARATOR + header.extras : head;
 }
 
 function validateHeaderFields(header) {
@@ -311,10 +344,13 @@ function readGuid(segment) {
     }
 }
 
-/** Decimal, invariant, leading sign allowed — a negative ttl must parse (already-expired). */
+/**
+ * Decimal, invariant, one leading sign allowed (either, as Java's parseLong and the Broker accept) —
+ * a negative ttl must parse (already-expired).
+ */
 function readInteger(segment, field) {
     if (segment === "") return null;
-    if (!/^-?\d+$/.test(segment)) throw new Error(`malformed ${field}`);
+    if (!/^[-+]?\d+$/.test(segment)) throw new Error(`malformed ${field}`);
 
     return Number(segment);
 }

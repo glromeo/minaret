@@ -45,9 +45,12 @@ function forget(table, id, entry) {
  * Handlers are keyed by TopicId, the Broker-assigned identity in Header.to, not by Header.type —
  * which names the verb and is identical for every topic.
  *
- * Callers still work in names. #topicIds maps name to id as the Broker reveals it, on a
+ * Callers still work in names. #topicDestinations maps name to id as the Broker reveals it, on a
  * subscribe/register ack or a topic.resolved after a path send, and #pendingByName parks handlers
  * registered before their id is known so nothing is missed in between.
+ *
+ * A handler list is never mutated, only replaced, so #onMessage walks it without copying it per
+ * frame, and a handler registered mid-dispatch waits for the next frame.
  */
 export class ChannelBase {
 
@@ -55,7 +58,8 @@ export class ChannelBase {
 
     #topicHandlers = new Map();
 
-    #topicIds = new Map();
+    /** topic name -> its id, as the Destination every send addresses, built once rather than per send. */
+    #topicDestinations = new Map();
 
     /**
      * Requests awaiting their ack (#awaitAck: { ackType, deferred }) or reply (callOnTopic: a
@@ -97,15 +101,13 @@ export class ChannelBase {
      * name before the id was known.
      */
     learnTopicId(topic, topicId) {
-        this.#topicIds.set(topic, topicId);
+        this.#topicDestinations.set(topic, Destination.fromId(topicId));
 
         const pending = this.#pendingByName.get(topic);
         if (pending === undefined) return;
 
         this.#pendingByName.delete(topic);
-        const existing = this.#topicHandlers.get(topicId);
-        if (existing) existing.push(...pending);
-        else this.#topicHandlers.set(topicId, pending);
+        this.#topicHandlers.set(topicId, [...(this.#topicHandlers.get(topicId) ?? []), ...pending]);
     }
 
     /**
@@ -118,13 +120,11 @@ export class ChannelBase {
      * name and promoted to the id-keyed table by learnTopicId when it lands.
      */
     addTopicHandler(topic, handler) {
-        const topicId = this.#topicIds.get(topic);
+        const topicId = this.#topicDestinations.get(topic)?.id;
         const table = topicId === undefined ? this.#pendingByName : this.#topicHandlers;
         const key = topicId ?? topic;
 
-        const existing = table.get(key);
-        if (existing) existing.push(handler);
-        else table.set(key, [handler]);
+        table.set(key, [...(table.get(key) ?? []), handler]);
     }
 
     /**
@@ -140,8 +140,8 @@ export class ChannelBase {
     removeTopicHandlers(topic) {
         this.#pendingByName.delete(topic);
 
-        const topicId = this.#topicIds.get(topic);
-        if (topicId !== undefined) this.#topicHandlers.delete(topicId);
+        const known = this.#topicDestinations.get(topic);
+        if (known !== undefined) this.#topicHandlers.delete(known.id);
 
         // The name->id mapping deliberately stays: the topic still exists Broker-side and this
         // handle may publish or dispatch to it, or re-subscribe. Dropping it would only force a
@@ -158,9 +158,7 @@ export class ChannelBase {
      * send carries it.
      */
     destinationFor(topic) {
-        const topicId = this.#topicIds.get(topic);
-
-        return topicId === undefined ? Destination.fromPath(this.channelName, topic) : Destination.fromId(topicId);
+        return this.#topicDestinations.get(topic) ?? Destination.fromPath(this.channelName, topic);
     }
 
     /**
@@ -316,7 +314,7 @@ export class ChannelBase {
         const previous = inFlightRequest;
         inFlightRequest = message.header;
         try {
-            for (const handler of [...handlers]) handler(message.body, message.header);
+            for (const handler of handlers) handler(message.body, message.header);
         } finally {
             inFlightRequest = previous;
         }
