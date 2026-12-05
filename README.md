@@ -24,7 +24,7 @@ A message bus: a broker plus Java and JavaScript clients. Clients claim named **
 ## Requirements
 
 - JDK 17
-- Maven 3.9 (the POMs are `pom.yml`, read through polyglot-yaml, which does not load on Maven 4)
+- Maven 3.9
 - Node 22+ for `javascript/` and `monitoring/`
 - A dev TLS certificate at `broker/devcert.pfx` (see below)
 
@@ -94,11 +94,3 @@ exactly one broker.
 - Broker: `MESSAGEBUS_REALM=Red` or `-Dmessagebus.realm=Red`. The default is `Default`.
 - Java and Node clients: `MESSAGEBUS_REALM`, or the `realm` option in JS. The default is `Default`.
 
-## IntelliJ import
-
-IntelliJ reads only `pom.xml`. Generate those files from the root (one run covers every module, and the
-output is gitignored) and repeat after editing any `pom.yml`:
-
-```
-mvn io.takari.polyglot:polyglot-translate-plugin:translate -Dinput=pom.yml -Doutput=pom.xml
-```

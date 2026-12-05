@@ -1,21 +1,9 @@
 ---
 name: dev-setup
-description: Local developer setup - regenerating the gitignored pom.xml files IntelliJ imports from pom.yml (and why child POMs need relativePath ../pom.yml), and creating and trusting the broker's dev TLS certificate (devcert.pfx, mkcert, MESSAGEBUS_CERT_PASSWORD, NODE_EXTRA_CA_CERTS). Use after editing any pom.yml, when IDE import breaks, or when a client fails with a TLS/certificate error against the local broker.
+description: Local developer setup - creating and trusting the broker's dev TLS certificate (devcert.pfx, mkcert, MESSAGEBUS_CERT_PASSWORD, NODE_EXTRA_CA_CERTS). Use when a client fails with a TLS/certificate error against the local broker.
 ---
 
 # Developer setup
-
-## IDE import
-
-IntelliJ's Maven importer only reads `pom.xml`, so generate one per POM (gitignored, not the source of
-truth). After editing any `pom.yml`, refresh them all with one run from the root; it covers every module:
-
-```
-mvn io.takari.polyglot:polyglot-translate-plugin:translate -Dinput=pom.yml -Doutput=pom.xml
-```
-
-Child POMs name their parent with `relativePath: ../pom.yml`. Maven's default `../pom.xml` does not
-exist on a clean checkout, and without the explicit path the parent is looked up remotely and fails.
 
 ## Dev certificate
 

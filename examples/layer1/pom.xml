@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd" xmlns="http://maven.apache.org/POM/4.0.0"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <modelVersion>4.0.0</modelVersion>
+  <parent>
+    <groupId>io.minaret</groupId>
+    <artifactId>examples</artifactId>
+    <version>0.1.0-SNAPSHOT</version>
+  </parent>
+  <artifactId>layer1</artifactId>
+  <name>Minaret :: Examples :: Layer 1</name>
+  <description>Echo over a channel: the provider claims the name LAYER_1, the client resolves it, and replies come back over the echo topic in send order.
+</description>
+  <properties>
+    <exec.mainClass>io.minaret.examples.layer1.Main</exec.mainClass>
+  </properties>
+</project>

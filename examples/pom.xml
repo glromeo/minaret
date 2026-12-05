@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd" xmlns="http://maven.apache.org/POM/4.0.0"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <modelVersion>4.0.0</modelVersion>
+  <parent>
+    <groupId>io.minaret</groupId>
+    <artifactId>minaret</artifactId>
+    <version>0.1.0-SNAPSHOT</version>
+  </parent>
+  <artifactId>examples</artifactId>
+  <packaging>pom</packaging>
+  <name>Minaret :: Examples</name>
+  <description>Runnable echo round-trips against a live broker, one module per layer.
+</description>
+  <modules>
+    <module>layer0</module>
+    <module>layer1</module>
+  </modules>
+  <dependencies>
+    <dependency>
+      <groupId>io.minaret</groupId>
+      <artifactId>runtime</artifactId>
+    </dependency>
+  </dependencies>
+  <build>
+    <plugins>
+      <plugin>
+        <artifactId>maven-compiler-plugin</artifactId>
+      </plugin>
+    </plugins>
+  </build>
+</project>

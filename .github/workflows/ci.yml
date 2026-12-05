@@ -1,6 +1,6 @@
 ﻿# mvn verify on every push to main and every pull request.
 # - Windows: the broker's discovery pipe is Windows-only, so this is the platform the tests matter on.
-# - Maven pinned to 3.9: polyglot-yaml (.mvn/extensions.xml) does not load on Maven 4.
+# - Maven pinned to 3.9.
 name: CI
 
 on:
@@ -26,7 +26,7 @@ jobs:
           distribution: temurin
           java-version: 17
           cache: maven
-          cache-dependency-path: '**/pom.yml'
+          cache-dependency-path: '**/pom.xml'
 
       - name: Install Maven ${{ env.MAVEN_VERSION }}
         shell: pwsh

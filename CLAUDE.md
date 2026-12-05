@@ -81,8 +81,7 @@ Unix socket in `/tmp` (elsewhere) whose name includes the uppercased realm, so a
 
 ## Build and run
 
-Maven **3.9** with `pom.yml` (polyglot-yaml 0.8.2, registered in `.mvn/extensions.xml`; it does not
-load on Maven 4). JDK **17**: no FFM, no virtual threads.
+Maven **3.9**, plain `pom.xml`. JDK **17**: no FFM, no virtual threads.
 
 ```
 mvn verify                                   # all modules, all tests
@@ -95,8 +94,7 @@ Run long-lived processes from the IDE, not from a shell: `io.minaret.broker.Appl
 as working directory, then the examples' `Main` with `--provider` / `--client`, or
 `io.minaret.benchmark.Main`.
 
-After editing any `pom.yml`, regenerate the IDE's `pom.xml` files: the `dev-setup` skill, which also
-covers the broker's dev TLS certificate.
+The broker's dev TLS certificate: the `dev-setup` skill.
 
 ## Tests
 

@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd" xmlns="http://maven.apache.org/POM/4.0.0"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <modelVersion>4.0.0</modelVersion>
+  <parent>
+    <groupId>io.minaret</groupId>
+    <artifactId>minaret</artifactId>
+    <version>0.1.0-SNAPSHOT</version>
+  </parent>
+  <artifactId>benchmark</artifactId>
+  <name>Minaret :: Benchmark</name>
+  <description>Load generator run against a live broker: point-to-point request/reply (dispatch) or one provider publishing to N subscribers (fanout).
+</description>
+  <properties>
+    <exec.mainClass>io.minaret.benchmark.Main</exec.mainClass>
+  </properties>
+  <dependencies>
+    <dependency>
+      <groupId>io.minaret</groupId>
+      <artifactId>runtime</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>org.junit.jupiter</groupId>
+      <artifactId>junit-jupiter</artifactId>
+      <scope>test</scope>
+    </dependency>
+  </dependencies>
+</project>

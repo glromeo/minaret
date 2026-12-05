@@ -1,12 +1,5 @@
 target/
 
-# Written by polyglot-yaml on every build: the XML model it translates pom.yml into.
-.polyglot.pom.yml
-
-# Generated from pom.yml for IntelliJ, which only reads pom.xml (see CLAUDE.md "IDE import"). Not
-# the source of truth: regenerate after editing pom.yml.
-pom.xml
-
 .idea/
 *.iml
 
